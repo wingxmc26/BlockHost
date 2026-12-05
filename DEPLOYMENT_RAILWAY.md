@@ -10,7 +10,7 @@ CraftRelay runs as a persistent Node.js backend service that keeps Minecraft bot
 ## 1. Create the Service
 1. In Railway, click **New Project** -> **Deploy from GitHub repo** and select your CraftRelay repository.
 2. Railway automatically reads `railway.json`:
-   - **Build Command**: `npm install && npm run build`
+   - **Build Command**: `npm run build`
    - **Start Command**: `NODE_ENV=production npm start`
    - **Healthcheck Path**: `/api/health`
 
