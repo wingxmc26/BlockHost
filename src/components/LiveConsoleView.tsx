@@ -3,6 +3,7 @@ import {
   Download,
   MessageSquare,
   Play,
+  Radar,
   RotateCw,
   Send,
   Square,
@@ -18,6 +19,7 @@ import {
 } from '../lib/formatters';
 import { InGameAuthBanner } from './InGameAuthBanner';
 import { MsAuthBanner } from './MsAuthBanner';
+import { WorldGearPanel } from './WorldGearPanel';
 import { LiveStatusIndicator } from './VoxelIcons';
 import type { BotView, ConsoleLogEntry, LogLevel } from '../shared/types';
 
@@ -69,6 +71,7 @@ export function LiveConsoleView({
   const [levelFilter, setLevelFilter] = useState<'all' | LogLevel>('all');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [showWorldPanel, setShowWorldPanel] = useState(true);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const activeBot = bots.find((b) => b.config.id === selectedBotId) ?? bots[0] ?? null;
@@ -257,6 +260,18 @@ export function LiveConsoleView({
             <Trash2 className="w-3.5 h-3.5" />
             <span>Clear Console</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setShowWorldPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              showWorldPanel
+                ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#181D24] hover:bg-[#1F2630] border-[#242B35] text-slate-300'
+            }`}
+          >
+            <Radar className="w-3.5 h-3.5" />
+            <span>World &amp; Gear</span>
+          </button>
         </div>
       </div>
 
@@ -274,7 +289,12 @@ export function LiveConsoleView({
         />
       )}
 
-      <div className="bg-[#0B0E11] border border-[#242B35] rounded-xl overflow-hidden flex flex-col">
+      <div className={showWorldPanel ? 'grid grid-cols-1 xl:grid-cols-12 gap-4 items-start' : ''}>
+        <div
+          className={`bg-[#0B0E11] border border-[#242B35] rounded-xl overflow-hidden flex flex-col ${
+            showWorldPanel ? 'xl:col-span-7' : ''
+          }`}
+        >
         <div className="px-4 py-2.5 bg-[#12161B] border-b border-[#242B35] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 overflow-x-auto">
             {(['all', 'chat', 'system', 'afk', 'warn', 'error'] as const).map((lvl) => (
@@ -425,6 +445,13 @@ export function LiveConsoleView({
             </button>
           </form>
         </div>
+        </div>
+
+        {showWorldPanel && (
+          <div className="xl:col-span-5">
+            <WorldGearPanel bot={activeBot} onBotUpdated={onBotUpdated} />
+          </div>
+        )}
       </div>
     </div>
   );

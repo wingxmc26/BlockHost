@@ -1,6 +1,12 @@
 import bedrock, { type Client } from 'bedrock-protocol';
 import { store } from '../../storage/store.ts';
-import type { BotConfig, SupportedAfkFeatures } from '../../../src/shared/types.ts';
+import type {
+  BotConfig,
+  InventorySnapshot,
+  NavigationState,
+  RadarSnapshot,
+  SupportedAfkFeatures,
+} from '../../../src/shared/types.ts';
 import type { BotEngineAdapter, EngineCallbacks, WalkDirection } from './types.ts';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -217,6 +223,7 @@ export class BedrockBotEngine implements BotEngineAdapter {
           : undefined;
         const formatted = source ? `<${source}> ${msg}` : msg;
         this.callbacks.onServerPromptText?.(formatted);
+        this.callbacks.onChatMessage?.(formatted);
         this.callbacks.onLog('chat', formatted, source);
       });
 
@@ -422,6 +429,43 @@ export class BedrockBotEngine implements BotEngineAdapter {
 
   public getPlayerNames(): string[] {
     return Array.from(this.playerNames);
+  }
+
+  public getCurrentPosition(): { x: number; y: number; z: number } | null {
+    return this.position;
+  }
+
+  public getNavigationState(): NavigationState {
+    return { mode: 'idle', targetLabel: null };
+  }
+
+  public getRadarSnapshot(_trustedPlayers: string[]): RadarSnapshot | null {
+    if (!this.spawned) return null;
+    return {
+      supported: false,
+      reason: 'Live entity radar requires Java Edition world tracking (unavailable on Bedrock packets).',
+      updatedAt: new Date().toISOString(),
+      yaw: this.yaw,
+      position: this.position,
+      entities: [],
+    };
+  }
+
+  public getInventorySnapshot(): InventorySnapshot | null {
+    if (!this.spawned) return null;
+    return {
+      supported: false,
+      reason: 'Live inventory & gear management requires Java Edition.',
+      updatedAt: new Date().toISOString(),
+      armor: {
+        head: null,
+        chest: null,
+        legs: null,
+        feet: null,
+        offhand: null,
+      },
+      items: [],
+    };
   }
 
   private sendMovePacket(onGround: boolean): void {

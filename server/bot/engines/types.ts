@@ -1,7 +1,11 @@
 import type {
   BotStatus,
+  HomeAnchorPoint,
+  InventorySnapshot,
   LogLevel,
   MsAuthPrompt,
+  NavigationState,
+  RadarSnapshot,
   SupportedAfkFeatures,
 } from '../../../src/shared/types.ts';
 
@@ -13,8 +17,12 @@ export interface EngineCallbacks {
     position?: { x: number; y: number; z: number } | null;
     health?: number | null;
     food?: number | null;
+    radar?: RadarSnapshot | null;
+    inventory?: InventorySnapshot | null;
+    navigation?: NavigationState;
   }) => void;
   onServerPromptText?: (text: string) => void;
+  onChatMessage?: (rawMessage: string) => void;
   onDisconnected: (reason: string, isError: boolean) => void;
 }
 
@@ -34,4 +42,16 @@ export interface BotEngineAdapter {
   respawn(): void;
   getPlayerNames(): string[];
   getSupportedAfkFeatures(): SupportedAfkFeatures;
+  // Enhanced Java capabilities (optional on Bedrock)
+  getRadarSnapshot?: (trustedPlayers: string[]) => RadarSnapshot | null;
+  getInventorySnapshot?: () => InventorySnapshot | null;
+  getNavigationState?: () => NavigationState;
+  getCurrentPosition?: () => { x: number; y: number; z: number } | null;
+  gotoCoordinates?: (x: number, y: number, z: number, label?: string) => Promise<void>;
+  followPlayer?: (username: string) => Promise<void>;
+  stopNavigation?: () => void;
+  equipBestGear?: (options: { autoArmor: boolean; autoTotem: boolean }) => Promise<string[]>;
+  dropJunkItems?: (junkNames: string[]) => Promise<number>;
+  dropSlot?: (slot: number) => Promise<string | null>;
+  isInsideAnchorRadius?: (anchor: HomeAnchorPoint, maxDriftBlocks: number) => boolean;
 }

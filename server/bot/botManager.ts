@@ -1,13 +1,19 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { env } from '../config/env.ts';
+import { isValidDiscordWebhookUrl } from '../middleware/security.ts';
 import { store } from '../storage/store.ts';
 import { BotSession } from './botSession.ts';
+import { dispatchDiscordWebhook } from './discordAlerts.ts';
 import {
   DEFAULT_AFK_CONFIG,
+  DEFAULT_ALERT_CONFIG,
   DEFAULT_AUTO_CYCLE_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
+  DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_RECONNECT_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
@@ -32,6 +38,9 @@ export class BotManager extends EventEmitter {
       onStateChange: (view) => {
         this.emit('bot:state', view);
       },
+      onTelemetryUpdate: (payload) => {
+        this.emit('bot:telemetry', payload);
+      },
       onLog: (entry) => {
         this.emit('bot:log', entry);
       },
@@ -45,6 +54,9 @@ export class BotManager extends EventEmitter {
           stored.lastActiveAt = lastActiveAt;
           void store.saveBot(stored);
         }
+      },
+      onPersistConfig: (updatedConfig) => {
+        void store.saveBot(updatedConfig);
       },
     });
     this.sessions.set(config.id, session);
@@ -86,6 +98,10 @@ export class BotManager extends EventEmitter {
     inGameAuth?: Omit<BotConfig['inGameAuth'], 'hasPassword'> & { hasPassword?: boolean };
     automation?: BotConfig['automation'];
     safety?: BotConfig['safety'];
+    chatAutomation?: BotConfig['chatAutomation'];
+    proximityGuard?: BotConfig['proximityGuard'];
+    gearNav?: BotConfig['gearNav'];
+    alerts?: Omit<BotConfig['alerts'], 'hasCustomWebhook'> & { hasCustomWebhook?: boolean };
   }): Promise<BotView> {
     if (this.sessions.size >= env.maxGlobalBots) {
       throw new Error(`Server bot capacity reached (maximum ${env.maxGlobalBots} total bots).`);
@@ -134,6 +150,22 @@ export class BotManager extends EventEmitter {
       safety: input.safety
         ? structuredClone(input.safety)
         : structuredClone(DEFAULT_SAFETY_CONFIG),
+      chatAutomation: input.chatAutomation
+        ? structuredClone(input.chatAutomation)
+        : structuredClone(DEFAULT_CHAT_AUTOMATION_CONFIG),
+      proximityGuard: input.proximityGuard
+        ? structuredClone(input.proximityGuard)
+        : structuredClone(DEFAULT_PROXIMITY_GUARD_CONFIG),
+      gearNav: input.gearNav
+        ? structuredClone(input.gearNav)
+        : structuredClone(DEFAULT_GEAR_NAV_CONFIG),
+      alerts: input.alerts
+        ? {
+            ...structuredClone(DEFAULT_ALERT_CONFIG),
+            ...structuredClone(input.alerts),
+            hasCustomWebhook: false,
+          }
+        : structuredClone(DEFAULT_ALERT_CONFIG),
       notes: input.notes ?? '',
       totalUptimeSeconds: 0,
       lastActiveAt: null,
@@ -168,8 +200,12 @@ export class BotManager extends EventEmitter {
         | 'autoCycle'
         | 'automation'
         | 'safety'
+        | 'chatAutomation'
+        | 'proximityGuard'
+        | 'gearNav'
       > & {
         inGameAuth?: Omit<BotConfig['inGameAuth'], 'hasPassword'> & { hasPassword?: boolean };
+        alerts?: Omit<BotConfig['alerts'], 'hasCustomWebhook'> & { hasCustomWebhook?: boolean };
       }
     >
   ): Promise<BotView> {
@@ -201,6 +237,18 @@ export class BotManager extends EventEmitter {
           hasPassword: store.hasInGamePassword(botId),
         };
 
+    const currentAlerts = current.alerts ?? structuredClone(DEFAULT_ALERT_CONFIG);
+    const nextAlerts = patch.alerts
+      ? {
+          ...currentAlerts,
+          ...structuredClone(patch.alerts),
+          hasCustomWebhook: store.hasBotDiscordWebhook(botId),
+        }
+      : {
+          ...currentAlerts,
+          hasCustomWebhook: store.hasBotDiscordWebhook(botId),
+        };
+
     const updated: BotConfig = {
       ...current,
       ...patch,
@@ -211,12 +259,69 @@ export class BotManager extends EventEmitter {
       inGameAuth: nextInGameAuth,
       automation: patch.automation ? structuredClone(patch.automation) : current.automation,
       safety: patch.safety ? structuredClone(patch.safety) : current.safety,
+      chatAutomation: patch.chatAutomation
+        ? structuredClone(patch.chatAutomation)
+        : current.chatAutomation ?? structuredClone(DEFAULT_CHAT_AUTOMATION_CONFIG),
+      proximityGuard: patch.proximityGuard
+        ? structuredClone(patch.proximityGuard)
+        : current.proximityGuard ?? structuredClone(DEFAULT_PROXIMITY_GUARD_CONFIG),
+      gearNav: patch.gearNav
+        ? structuredClone(patch.gearNav)
+        : current.gearNav ?? structuredClone(DEFAULT_GEAR_NAV_CONFIG),
+      alerts: nextAlerts,
       updatedAt: new Date().toISOString(),
     };
 
     await store.saveBot(updated);
     session.updateConfig(updated);
     return session.getView();
+  }
+
+  public async handleDiscordWebhookAction(
+    botId: string,
+    payload: { mode: 'save'; webhookUrl: string } | { mode: 'clear' }
+  ): Promise<BotView> {
+    const session = this.getBot(botId);
+    const current = session.getConfig();
+    if (payload.mode === 'save') {
+      await store.setBotDiscordWebhook(botId, payload.webhookUrl.trim());
+    } else {
+      await store.clearBotDiscordWebhook(botId);
+    }
+    const updated: BotConfig = {
+      ...current,
+      alerts: {
+        ...(current.alerts ?? structuredClone(DEFAULT_ALERT_CONFIG)),
+        hasCustomWebhook: store.hasBotDiscordWebhook(botId),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    await store.saveBot(updated);
+    session.updateConfig(updated);
+    return session.getView();
+  }
+
+  public async testBotDiscordWebhook(botId: string, overrideUrl?: string): Promise<void> {
+    const config = this.getBot(botId).getConfig();
+    const alerts = config.alerts ?? DEFAULT_ALERT_CONFIG;
+    const url =
+      overrideUrl?.trim() ||
+      store.getBotDiscordWebhook(botId) ||
+      (alerts.useGlobalWebhook ? store.getGlobalDiscordWebhook() : null);
+
+    if (!url || !isValidDiscordWebhookUrl(url)) {
+      throw new Error('No valid custom or global Discord Webhook URL is configured for this bot.');
+    }
+
+    await dispatchDiscordWebhook(url, {
+      botName: config.name,
+      serverEndpoint: `${config.serverIp}:${config.serverPort}`,
+      event: {
+        kind: 'test',
+        title: 'CraftRelay Bot Alert Test',
+        description: `Discord alerts verified for **${config.name}** (${config.username}).`,
+      },
+    });
   }
 
   public async handleInGameAuthAction(
@@ -319,6 +424,13 @@ export class BotManager extends EventEmitter {
       inGameAuth: { ...source.inGameAuth, hasPassword: false },
       automation: source.automation,
       safety: source.safety,
+      chatAutomation: source.chatAutomation,
+      proximityGuard: source.proximityGuard,
+      gearNav: source.gearNav,
+      alerts: {
+        ...(source.alerts ?? DEFAULT_ALERT_CONFIG),
+        hasCustomWebhook: false,
+      },
     });
   }
 
@@ -344,6 +456,32 @@ export class BotManager extends EventEmitter {
       views.push(session.getView());
     }
     return views;
+  }
+
+  public async navigateBot(
+    botId: string,
+    payload:
+      | { action: 'goto'; x: number; y: number; z: number }
+      | { action: 'follow'; username: string }
+      | { action: 'sethome' }
+      | { action: 'home' }
+      | { action: 'stop' }
+  ): Promise<BotView> {
+    const session = this.getBot(botId);
+    await session.performNavigationAction(payload);
+    return session.getView();
+  }
+
+  public async inventoryAction(
+    botId: string,
+    payload:
+      | { action: 'equip_best' }
+      | { action: 'drop_junk' }
+      | { action: 'drop_slot'; slot: number }
+  ): Promise<BotView> {
+    const session = this.getBot(botId);
+    await session.performInventoryAction(payload);
+    return session.getView();
   }
 
   public sendChat(botId: string, message: string): void {

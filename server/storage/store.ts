@@ -4,9 +4,13 @@ import path from 'node:path';
 import { env } from '../config/env.ts';
 import {
   DEFAULT_AFK_CONFIG,
+  DEFAULT_ALERT_CONFIG,
   DEFAULT_AUTO_CYCLE_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
+  DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_RECONNECT_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
@@ -18,6 +22,8 @@ export interface StoredData {
   bots: BotConfig[];
   preferences: UserPreferences;
   inGameSecrets: Record<string, string>;
+  globalDiscordWebhook?: string;
+  botDiscordWebhooks?: Record<string, string>;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -35,6 +41,8 @@ class PersistentStore {
     bots: [],
     preferences: { ...DEFAULT_USER_PREFERENCES },
     inGameSecrets: {},
+    globalDiscordWebhook: '',
+    botDiscordWebhooks: {},
   };
 
   constructor() {
@@ -67,6 +75,12 @@ class PersistentStore {
           parsed.inGameSecrets && typeof parsed.inGameSecrets === 'object'
             ? (parsed.inGameSecrets as Record<string, string>)
             : {};
+        const rawGlobalWebhook =
+          typeof parsed.globalDiscordWebhook === 'string' ? parsed.globalDiscordWebhook : '';
+        const rawBotWebhooks =
+          parsed.botDiscordWebhooks && typeof parsed.botDiscordWebhooks === 'object'
+            ? (parsed.botDiscordWebhooks as Record<string, string>)
+            : {};
 
         const normalizedBots: BotConfig[] = Array.isArray(parsed.bots)
           ? parsed.bots.map((b) => ({
@@ -88,6 +102,23 @@ class PersistentStore {
                 ...(structuredClone(DEFAULT_SAFETY_CONFIG)),
                 ...(b.safety ?? {}),
               },
+              chatAutomation: {
+                ...(structuredClone(DEFAULT_CHAT_AUTOMATION_CONFIG)),
+                ...(b.chatAutomation ?? {}),
+              },
+              proximityGuard: {
+                ...(structuredClone(DEFAULT_PROXIMITY_GUARD_CONFIG)),
+                ...(b.proximityGuard ?? {}),
+              },
+              gearNav: {
+                ...(structuredClone(DEFAULT_GEAR_NAV_CONFIG)),
+                ...(b.gearNav ?? {}),
+              },
+              alerts: {
+                ...(structuredClone(DEFAULT_ALERT_CONFIG)),
+                ...(b.alerts ?? {}),
+                hasCustomWebhook: Boolean(rawBotWebhooks[b.id]),
+              },
             }))
           : [];
 
@@ -95,6 +126,8 @@ class PersistentStore {
           bots: normalizedBots,
           preferences: resolvedPrefs,
           inGameSecrets: { ...rawSecrets },
+          globalDiscordWebhook: rawGlobalWebhook,
+          botDiscordWebhooks: { ...rawBotWebhooks },
         };
       } catch (err) {
         console.error('[Store] Failed to parse existing store file; starting fresh backup.', err);
@@ -147,6 +180,9 @@ class PersistentStore {
     const before = this.state.bots.length;
     this.state.bots = this.state.bots.filter((b) => b.id !== botId);
     delete this.state.inGameSecrets[botId];
+    if (this.state.botDiscordWebhooks) {
+      delete this.state.botDiscordWebhooks[botId];
+    }
     if (this.state.bots.length !== before) {
       await this.scheduleFlush();
       return true;
@@ -175,12 +211,59 @@ class PersistentStore {
     }
   }
 
+  public getGlobalDiscordWebhook(): string | null {
+    const url = this.state.globalDiscordWebhook;
+    return typeof url === 'string' && url.length > 0 ? url : null;
+  }
+
+  public hasGlobalDiscordWebhook(): boolean {
+    return this.getGlobalDiscordWebhook() !== null;
+  }
+
+  public async setGlobalDiscordWebhook(url: string): Promise<void> {
+    this.state.globalDiscordWebhook = url;
+    await this.scheduleFlush();
+  }
+
+  public async clearGlobalDiscordWebhook(): Promise<void> {
+    this.state.globalDiscordWebhook = '';
+    await this.scheduleFlush();
+  }
+
+  public getBotDiscordWebhook(botId: string): string | null {
+    const url = this.state.botDiscordWebhooks?.[botId];
+    return typeof url === 'string' && url.length > 0 ? url : null;
+  }
+
+  public hasBotDiscordWebhook(botId: string): boolean {
+    return this.getBotDiscordWebhook(botId) !== null;
+  }
+
+  public async setBotDiscordWebhook(botId: string, url: string): Promise<void> {
+    if (!this.state.botDiscordWebhooks) {
+      this.state.botDiscordWebhooks = {};
+    }
+    this.state.botDiscordWebhooks[botId] = url;
+    await this.scheduleFlush();
+  }
+
+  public async clearBotDiscordWebhook(botId: string): Promise<void> {
+    if (this.state.botDiscordWebhooks && botId in this.state.botDiscordWebhooks) {
+      delete this.state.botDiscordWebhooks[botId];
+      await this.scheduleFlush();
+    }
+  }
+
   public getPreferences(): UserPreferences {
-    return this.state.preferences ?? { ...DEFAULT_USER_PREFERENCES };
+    return {
+      ...(this.state.preferences ?? DEFAULT_USER_PREFERENCES),
+      hasGlobalDiscordWebhook: this.hasGlobalDiscordWebhook(),
+    };
   }
 
   public async setPreferences(prefs: UserPreferences): Promise<void> {
-    this.state.preferences = prefs;
+    const { hasGlobalDiscordWebhook: _ignored, ...clean } = prefs;
+    this.state.preferences = clean;
     await this.scheduleFlush();
   }
 

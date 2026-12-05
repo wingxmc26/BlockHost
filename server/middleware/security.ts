@@ -59,6 +59,40 @@ const hostnameRegex = /^[a-zA-Z0-9._:-]{1,253}$/;
 const mcUsernameRegex = /^[a-zA-Z0-9_ ]{2,20}$/;
 const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+const DISCORD_WEBHOOK_HOSTS = new Set([
+  'discord.com',
+  'ptb.discord.com',
+  'canary.discord.com',
+  'discordapp.com',
+]);
+
+export function isValidDiscordWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (!DISCORD_WEBHOOK_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+    return /^\/api\/(?:v\d+\/)?webhooks\/\d{5,30}\/[a-zA-Z0-9._-]{10,200}$/.test(
+      parsed.pathname
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSafePattern(pattern: string, matchType: 'contains' | 'regex' | 'exact'): boolean {
+  if (matchType !== 'regex') return true;
+  if (pattern.length > 120) return false;
+  // Reject obvious nested quantifiers to guard against catastrophic backtracking
+  if (/\([^)]*[+*][^)]*\)[+*?]/.test(pattern)) return false;
+  try {
+    new RegExp(pattern, 'i');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isValidTimeZone(tz: string): boolean {
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -206,6 +240,116 @@ export const safetyConfigSchema = z.object({
   lowHealthThreshold: z.number().int().min(1).max(19),
 });
 
+export const chatTriggerRuleSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    enabled: z.boolean(),
+    pattern: z.string().trim().min(1).max(120),
+    matchType: z.enum(['contains', 'regex', 'exact']),
+    actionCommand: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .refine((v) => !/[\r\n]/.test(v), 'Trigger response cannot contain line breaks'),
+    cooldownSec: z.number().int().min(3).max(3600),
+  })
+  .refine((v) => isSafePattern(v.pattern, v.matchType), {
+    message: 'Invalid or unsafe regex pattern in chat trigger rule',
+  });
+
+export const chatAutomationConfigSchema = z.object({
+  trustedPlayers: z.array(z.string().trim().regex(mcUsernameRegex)).max(30),
+  autoTpaEnabled: z.boolean(),
+  autoTpaMode: z.enum(['whitelist_only', 'all']),
+  triggers: z.array(chatTriggerRuleSchema).max(25),
+});
+
+export const proximityGuardConfigSchema = z.object({
+  enabled: z.boolean(),
+  radiusBlocks: z.number().int().min(4).max(64),
+  safeCommand: z
+    .string()
+    .trim()
+    .min(1)
+    .max(150)
+    .refine((v) => !/[\r\n]/.test(v), 'Safe command cannot contain line breaks'),
+  cooldownSec: z.number().int().min(5).max(600),
+  ignoreTrustedPlayers: z.boolean(),
+  pauseAfkOnTrigger: z.boolean(),
+  notifyDiscord: z.boolean(),
+});
+
+export const gearNavConfigSchema = z.object({
+  autoArmor: z.boolean(),
+  autoTotem: z.boolean(),
+  autoDropJunk: z.boolean(),
+  junkItems: z.array(z.string().trim().min(1).max(64)).max(40),
+  homeAnchor: z
+    .object({
+      x: z.number().finite(),
+      y: z.number().finite(),
+      z: z.number().finite(),
+    })
+    .nullable(),
+  autoReturnHome: z.boolean(),
+  maxDriftBlocks: z.number().int().min(2).max(64),
+});
+
+export const alertConfigSchema = z.object({
+  enabled: z.boolean(),
+  useGlobalWebhook: z.boolean(),
+  hasCustomWebhook: z.boolean().optional(),
+  onCrash: z.boolean(),
+  onDisconnect: z.boolean(),
+  onLowHealth: z.boolean(),
+  onMsAuth: z.boolean(),
+  onPlayerNear: z.boolean(),
+  onMention: z.boolean(),
+});
+
+export const discordWebhookMutationSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('save'),
+    webhookUrl: z
+      .string()
+      .trim()
+      .min(30)
+      .max(300)
+      .refine(isValidDiscordWebhookUrl, {
+        message: 'Must be an official HTTPS Discord Webhook URL (https://discord.com/api/webhooks/...)',
+      }),
+  }),
+  z.object({
+    mode: z.literal('clear'),
+  }),
+]);
+
+export const navigationActionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('goto'),
+    x: z.number().finite().min(-30000000).max(30000000),
+    y: z.number().finite().min(-64).max(320),
+    z: z.number().finite().min(-30000000).max(30000000),
+  }),
+  z.object({
+    action: z.literal('follow'),
+    username: z.string().trim().regex(mcUsernameRegex, 'Invalid player username'),
+  }),
+  z.object({ action: z.literal('sethome') }),
+  z.object({ action: z.literal('home') }),
+  z.object({ action: z.literal('stop') }),
+]);
+
+export const inventoryActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('equip_best') }),
+  z.object({ action: z.literal('drop_junk') }),
+  z.object({
+    action: z.literal('drop_slot'),
+    slot: z.number().int().min(0).max(45),
+  }),
+]);
+
 export const serverPingSchema = z.object({
   edition: z.enum(['java', 'bedrock']),
   serverIp: z.string().trim().regex(hostnameRegex, 'Invalid server IP or hostname'),
@@ -230,6 +374,10 @@ export const createBotSchema = z.object({
   inGameAuth: inGameAuthConfigSchema.optional(),
   automation: automationConfigSchema.optional(),
   safety: safetyConfigSchema.optional(),
+  chatAutomation: chatAutomationConfigSchema.optional(),
+  proximityGuard: proximityGuardConfigSchema.optional(),
+  gearNav: gearNavConfigSchema.optional(),
+  alerts: alertConfigSchema.optional(),
 });
 
 export const updateBotSchema = createBotSchema.partial();
@@ -248,4 +396,5 @@ export const preferencesSchema = z.object({
   defaultMaxReconnectAttempts: z.number().int().min(0).max(100),
   consoleAutoScroll: z.boolean(),
   consoleTimestamps: z.boolean(),
+  hasGlobalDiscordWebhook: z.boolean().optional(),
 });

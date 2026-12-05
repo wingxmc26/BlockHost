@@ -116,6 +116,109 @@ export interface SafetyConfig {
   lowHealthThreshold: number;
 }
 
+export interface ChatTriggerRule {
+  id: string;
+  enabled: boolean;
+  pattern: string;
+  matchType: 'contains' | 'regex' | 'exact';
+  actionCommand: string;
+  cooldownSec: number;
+}
+
+export interface ChatAutomationConfig {
+  trustedPlayers: string[];
+  autoTpaEnabled: boolean;
+  autoTpaMode: 'whitelist_only' | 'all';
+  triggers: ChatTriggerRule[];
+}
+
+export interface ProximityGuardConfig {
+  enabled: boolean;
+  radiusBlocks: number;
+  safeCommand: string;
+  cooldownSec: number;
+  ignoreTrustedPlayers: boolean;
+  pauseAfkOnTrigger: boolean;
+  notifyDiscord: boolean;
+}
+
+export interface HomeAnchorPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface GearNavConfig {
+  autoArmor: boolean;
+  autoTotem: boolean;
+  autoDropJunk: boolean;
+  junkItems: string[];
+  homeAnchor: HomeAnchorPoint | null;
+  autoReturnHome: boolean;
+  maxDriftBlocks: number;
+}
+
+export interface AlertConfig {
+  enabled: boolean;
+  useGlobalWebhook: boolean;
+  hasCustomWebhook: boolean;
+  onCrash: boolean;
+  onDisconnect: boolean;
+  onLowHealth: boolean;
+  onMsAuth: boolean;
+  onPlayerNear: boolean;
+  onMention: boolean;
+}
+
+export interface RadarEntity {
+  id: string;
+  name: string;
+  kind: 'player' | 'hostile' | 'passive';
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dz: number;
+  distance: number;
+  whitelisted: boolean;
+}
+
+export interface RadarSnapshot {
+  supported: boolean;
+  reason?: string;
+  updatedAt: string;
+  yaw: number;
+  position: { x: number; y: number; z: number } | null;
+  entities: RadarEntity[];
+}
+
+export interface InventorySlotItem {
+  slot: number;
+  name: string;
+  displayName: string;
+  count: number;
+  durabilityPct: number | null;
+}
+
+export interface InventorySnapshot {
+  supported: boolean;
+  reason?: string;
+  updatedAt: string;
+  armor: {
+    head: InventorySlotItem | null;
+    chest: InventorySlotItem | null;
+    legs: InventorySlotItem | null;
+    feet: InventorySlotItem | null;
+    offhand: InventorySlotItem | null;
+  };
+  items: InventorySlotItem[];
+}
+
+export interface NavigationState {
+  mode: 'idle' | 'goto' | 'follow' | 'returning_home';
+  targetLabel: string | null;
+}
+
 export interface ServerPingResult {
   online: boolean;
   latencyMs: number | null;
@@ -144,6 +247,10 @@ export interface BotConfig {
   inGameAuth: InGameAuthConfig;
   automation: AutomationConfig;
   safety: SafetyConfig;
+  chatAutomation: ChatAutomationConfig;
+  proximityGuard: ProximityGuardConfig;
+  gearNav: GearNavConfig;
+  alerts: AlertConfig;
   notes: string;
   totalUptimeSeconds: number;
   lastActiveAt: string | null;
@@ -187,6 +294,9 @@ export interface BotRuntimeState {
   supportedAfkFeatures: SupportedAfkFeatures;
   autoLeaveAt: string | null;
   nextActionAt: string | null;
+  radar: RadarSnapshot | null;
+  inventory: InventorySnapshot | null;
+  navigation: NavigationState;
 }
 
 export interface BotView {
@@ -209,11 +319,22 @@ export interface UserPreferences {
   defaultMaxReconnectAttempts: number;
   consoleAutoScroll: boolean;
   consoleTimestamps: boolean;
+  hasGlobalDiscordWebhook?: boolean;
 }
 
 export type WsServerMessage =
   | { type: 'bots:snapshot'; bots: BotView[] }
   | { type: 'bot:state'; bot: BotView }
+  | {
+      type: 'bot:telemetry';
+      botId: string;
+      playerPosition: { x: number; y: number; z: number } | null;
+      health: number | null;
+      food: number | null;
+      radar: RadarSnapshot | null;
+      inventory: InventorySnapshot | null;
+      navigation: NavigationState;
+    }
   | { type: 'bot:deleted'; botId: string }
   | { type: 'bot:logs:init'; botId: string; logs: ConsoleLogEntry[] }
   | { type: 'bot:log'; entry: ConsoleLogEntry }
@@ -311,4 +432,43 @@ export const DEFAULT_SAFETY_CONFIG: SafetyConfig = {
   autoEat: true,
   lowHealthDisconnect: false,
   lowHealthThreshold: 6,
+};
+
+export const DEFAULT_CHAT_AUTOMATION_CONFIG: ChatAutomationConfig = {
+  trustedPlayers: [],
+  autoTpaEnabled: false,
+  autoTpaMode: 'whitelist_only',
+  triggers: [],
+};
+
+export const DEFAULT_PROXIMITY_GUARD_CONFIG: ProximityGuardConfig = {
+  enabled: false,
+  radiusBlocks: 24,
+  safeCommand: '/spawn',
+  cooldownSec: 45,
+  ignoreTrustedPlayers: true,
+  pauseAfkOnTrigger: true,
+  notifyDiscord: true,
+};
+
+export const DEFAULT_GEAR_NAV_CONFIG: GearNavConfig = {
+  autoArmor: false,
+  autoTotem: false,
+  autoDropJunk: false,
+  junkItems: ['rotten_flesh', 'poisonous_potato', 'string', 'spider_eye', 'bone', 'gravel'],
+  homeAnchor: null,
+  autoReturnHome: false,
+  maxDriftBlocks: 12,
+};
+
+export const DEFAULT_ALERT_CONFIG: AlertConfig = {
+  enabled: false,
+  useGlobalWebhook: true,
+  hasCustomWebhook: false,
+  onCrash: true,
+  onDisconnect: true,
+  onLowHealth: true,
+  onMsAuth: true,
+  onPlayerNear: true,
+  onMention: false,
 };

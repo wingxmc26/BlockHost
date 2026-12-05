@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 import { env } from '../config/env.ts';
 import { store } from '../storage/store.ts';
 import { AfkController } from './afkController.ts';
+import {
+  detectMentionOrWhisper,
+  detectTpaRequester,
+  evaluateChatTrigger,
+  isSelfChatMessage,
+} from './chatTriggerHelper.ts';
+import { notifyBotDiscord } from './discordAlerts.ts';
 import { BEDROCK_SUPPORTED_AFK, BedrockBotEngine } from './engines/bedrockEngine.ts';
 import { JAVA_SUPPORTED_AFK, JavaBotEngine } from './engines/javaEngine.ts';
 import type { BotEngineAdapter } from './engines/types.ts';
@@ -12,8 +19,12 @@ import {
 } from './inGameAuthHelper.ts';
 import { evaluateSchedule } from './scheduleHelper.ts';
 import {
+  DEFAULT_ALERT_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
+  DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   type BotConfig,
   type BotRuntimeState,
@@ -23,15 +34,28 @@ import {
   type InGameAuthCommandFormat,
   type InGameAuthPhase,
   type InGameAuthPrompt,
+  type InventorySnapshot,
   type LogLevel,
   type MsAuthPrompt,
+  type NavigationState,
+  type RadarSnapshot,
 } from '../../src/shared/types.ts';
 
 interface SessionHooks {
   onStateChange: (view: BotView) => void;
+  onTelemetryUpdate: (payload: {
+    botId: string;
+    playerPosition: { x: number; y: number; z: number } | null;
+    health: number | null;
+    food: number | null;
+    radar: RadarSnapshot | null;
+    inventory: InventorySnapshot | null;
+    navigation: NavigationState;
+  }) => void;
   onLog: (entry: ConsoleLogEntry) => void;
   onLogsCleared: (botId: string) => void;
   onPersistUptime: (botId: string, totalUptimeSeconds: number, lastActiveAt: string | null) => void;
+  onPersistConfig: (config: BotConfig) => void;
 }
 
 export class BotSession {
@@ -42,7 +66,6 @@ export class BotSession {
   private status: BotStatus = 'offline';
   private statusDetail: string | null = null;
 
-  // Continuous session uptime vs incremental persistence tracker
   private sessionStartedAtMs: number | null = null;
   private lastUptimeFlushedAtMs: number | null = null;
 
@@ -55,6 +78,7 @@ export class BotSession {
   private rejoinTimer: ReturnType<typeof setTimeout> | null = null;
   private scheduleInterval: ReturnType<typeof setInterval> | null = null;
   private uptimeSyncInterval: ReturnType<typeof setInterval> | null = null;
+  private telemetryInterval: ReturnType<typeof setInterval> | null = null;
   private joinGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private inGameAuthTimer: ReturnType<typeof setTimeout> | null = null;
   private joinCommandTimers: ReturnType<typeof setTimeout>[] = [];
@@ -71,6 +95,12 @@ export class BotSession {
   private postAuthExecutedThisSession = false;
   private autoEatInFlight = false;
   private lastAutoEatAttemptMs = 0;
+  private lastGearCheckMs = 0;
+  private gearOpInFlight = false;
+  private lastProximityTriggerMs = 0;
+  private lastReturnHomeMs = 0;
+  private lastTpaAtMs = 0;
+  private triggerCooldowns = new Map<string, number>();
 
   private manualStop = false;
   private deleted = false;
@@ -87,6 +117,9 @@ export class BotSession {
   private health: number | null = null;
   private food: number | null = null;
   private msAuthPrompt: MsAuthPrompt | null = null;
+  private latestRadar: RadarSnapshot | null = null;
+  private latestInventory: InventorySnapshot | null = null;
+  private latestNavigation: NavigationState = { mode: 'idle', targetLabel: null };
   private logs: ConsoleLogEntry[] = [];
 
   constructor(config: BotConfig, hooks: SessionHooks) {
@@ -187,6 +220,9 @@ export class BotSession {
       autoLeaveAt: this.autoLeaveAtMs !== null ? new Date(this.autoLeaveAtMs).toISOString() : null,
       nextActionAt:
         this.nextActionAtMs !== null ? new Date(this.nextActionAtMs).toISOString() : null,
+      radar: this.latestRadar,
+      inventory: this.latestInventory,
+      navigation: this.latestNavigation,
     };
 
     return {
@@ -260,13 +296,11 @@ export class BotSession {
     this.manualStop = true;
     this.startedByScheduleKey = null;
 
-    // If user clicks Stop during a scheduled active window, don't auto-relaunch in that same window
     const evalRes = evaluateSchedule(this.config.schedule);
     if (evalRes.shouldStart && evalRes.windowKey) {
       this.suppressedScheduleKey = evalRes.windowKey;
     }
 
-    // If already waiting in a leave delay, clicking stop again forces immediate stop
     if (this.leaveDelayTimer !== null) {
       immediate = true;
     }
@@ -309,6 +343,7 @@ export class BotSession {
     this.clearReconnectTimer();
     this.clearRestartTimer();
     this.stopUptimeSync();
+    this.stopTelemetrySampler();
     this.flushLiveUptime(true);
     this.afkController.stop();
 
@@ -331,6 +366,9 @@ export class BotSession {
     this.health = null;
     this.food = null;
     this.msAuthPrompt = null;
+    this.latestRadar = null;
+    this.latestInventory = null;
+    this.latestNavigation = { mode: 'idle', targetLabel: null };
     this.resetInGameAuthRuntime();
     this.statusDetail = null;
     this.nextActionAtMs = null;
@@ -387,6 +425,157 @@ export class BotSession {
     this.emitState();
   }
 
+  public async performNavigationAction(
+    payload:
+      | { action: 'goto'; x: number; y: number; z: number }
+      | { action: 'follow'; username: string }
+      | { action: 'sethome' }
+      | { action: 'home' }
+      | { action: 'stop' }
+  ): Promise<void> {
+    if (!this.adapter || !this.adapter.isSpawned()) {
+      throw new Error('Bot must be online and spawned to navigate.');
+    }
+
+    if (payload.action === 'stop') {
+      this.adapter.stopNavigation?.();
+      this.latestNavigation = { mode: 'idle', targetLabel: null };
+      this.appendLog('system', 'Pathfinder navigation stopped.');
+      this.emitTelemetryNow();
+      return;
+    }
+
+    if (payload.action === 'sethome') {
+      const pos = this.adapter.getCurrentPosition?.() ?? this.playerPosition;
+      if (!pos) {
+        throw new Error('Current bot coordinates are not available yet.');
+      }
+      const nextGearNav = {
+        ...(this.config.gearNav ?? DEFAULT_GEAR_NAV_CONFIG),
+        homeAnchor: {
+          x: Math.round(pos.x * 10) / 10,
+          y: Math.round(pos.y * 10) / 10,
+          z: Math.round(pos.z * 10) / 10,
+        },
+      };
+      this.config = {
+        ...this.config,
+        gearNav: nextGearNav,
+        updatedAt: new Date().toISOString(),
+      };
+      this.hooks.onPersistConfig(this.config);
+      this.appendLog(
+        'system',
+        `Saved AFK Home Anchor at (${nextGearNav.homeAnchor.x}, ${nextGearNav.homeAnchor.y}, ${nextGearNav.homeAnchor.z}).`
+      );
+      this.emitState();
+      return;
+    }
+
+    if (this.config.edition !== 'java' || !this.adapter.gotoCoordinates || !this.adapter.followPlayer) {
+      throw new Error('Pathfinder navigation is supported on Java Edition bots only.');
+    }
+
+    if (payload.action === 'goto') {
+      this.appendLog('system', `Pathfinding to (${payload.x}, ${payload.y}, ${payload.z})...`);
+      this.latestNavigation = { mode: 'goto', targetLabel: `(${payload.x}, ${payload.y}, ${payload.z})` };
+      this.emitTelemetryNow();
+      void this.adapter
+        .gotoCoordinates(payload.x, payload.y, payload.z)
+        .then(() => {
+          this.appendLog('system', `Arrived at (${payload.x}, ${payload.y}, ${payload.z}).`);
+        })
+        .catch((err) => {
+          this.appendLog(
+            'warn',
+            `Pathfinder stopped: ${err instanceof Error ? err.message : String(err)}`
+          );
+        })
+        .finally(() => {
+          this.latestNavigation = this.adapter?.getNavigationState?.() ?? {
+            mode: 'idle',
+            targetLabel: null,
+          };
+          this.emitTelemetryNow();
+        });
+      return;
+    }
+
+    if (payload.action === 'home') {
+      const anchor = this.config.gearNav?.homeAnchor;
+      if (!anchor) {
+        throw new Error('No Home Anchor set yet. Run "sethome" or click Set Home first.');
+      }
+      this.appendLog('system', `Returning to Home Anchor (${anchor.x}, ${anchor.y}, ${anchor.z})...`);
+      this.latestNavigation = { mode: 'returning_home', targetLabel: 'Home Anchor' };
+      this.emitTelemetryNow();
+      void this.adapter
+        .gotoCoordinates(anchor.x, anchor.y, anchor.z, 'Home Anchor')
+        .then(() => {
+          this.appendLog('system', 'Returned to Home Anchor.');
+        })
+        .catch((err) => {
+          this.appendLog(
+            'warn',
+            `Return-to-Home interrupted: ${err instanceof Error ? err.message : String(err)}`
+          );
+        })
+        .finally(() => {
+          this.latestNavigation = this.adapter?.getNavigationState?.() ?? {
+            mode: 'idle',
+            targetLabel: null,
+          };
+          this.emitTelemetryNow();
+        });
+      return;
+    }
+
+    if (payload.action === 'follow') {
+      await this.adapter.followPlayer(payload.username);
+      this.latestNavigation = this.adapter.getNavigationState?.() ?? {
+        mode: 'follow',
+        targetLabel: payload.username,
+      };
+      this.appendLog('system', `Following player ${this.latestNavigation.targetLabel}.`);
+      this.emitTelemetryNow();
+    }
+  }
+
+  public async performInventoryAction(
+    payload:
+      | { action: 'equip_best' }
+      | { action: 'drop_junk' }
+      | { action: 'drop_slot'; slot: number }
+  ): Promise<void> {
+    if (!this.adapter || !this.adapter.isSpawned()) {
+      throw new Error('Bot must be online and spawned to manage inventory.');
+    }
+    if (this.config.edition !== 'java') {
+      throw new Error('Inventory & gear management is supported on Java Edition bots only.');
+    }
+
+    if (payload.action === 'equip_best') {
+      const equipped = (await this.adapter.equipBestGear?.({ autoArmor: true, autoTotem: true })) ?? [];
+      this.appendLog(
+        'system',
+        equipped.length > 0
+          ? `Equipped best gear: ${equipped.join(', ')}`
+          : 'Best available armor and totem already equipped.'
+      );
+    } else if (payload.action === 'drop_junk') {
+      const junk = this.config.gearNav?.junkItems ?? DEFAULT_GEAR_NAV_CONFIG.junkItems;
+      const dropped = (await this.adapter.dropJunkItems?.(junk)) ?? 0;
+      this.appendLog('system', `Dropped ${dropped} junk item${dropped === 1 ? '' : 's'}.`);
+    } else if (payload.action === 'drop_slot') {
+      const name = await this.adapter.dropSlot?.(payload.slot);
+      if (name) {
+        this.appendLog('system', `Dropped slot #${payload.slot} (${name}).`);
+      }
+    }
+
+    this.emitTelemetryNow();
+  }
+
   public async executeCommand(rawInput: string): Promise<void> {
     const trimmed = rawInput.trim();
     if (!trimmed) return;
@@ -401,7 +590,7 @@ export class BotSession {
       case 'help': {
         this.appendLog(
           'info',
-          'Available bot commands: help, status, pos, players, jump, sneak, look, afk <start|stop|status>, respawn, reconnect, clear'
+          'Available bot commands: help, status, pos, players, jump, sneak, look, afk <start|stop|status>, goto <x> <y> <z>, follow <player>, sethome, home, stopnav, gear, dropjunk, respawn, reconnect, clear'
         );
         return;
       }
@@ -436,6 +625,46 @@ export class BotSession {
             ? `Online players (${names.length}): ${names.slice(0, 30).join(', ')}${names.length > 30 ? '…' : ''}`
             : 'No player list entries reported yet.'
         );
+        return;
+      }
+      case 'goto': {
+        const x = Number(parts[1]);
+        const y = Number(parts[2]);
+        const z = Number(parts[3]);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+          this.appendLog('warn', 'Usage: goto <x> <y> <z>');
+          return;
+        }
+        await this.performNavigationAction({ action: 'goto', x, y, z });
+        return;
+      }
+      case 'follow': {
+        const target = parts[1]?.trim();
+        if (!target) {
+          this.appendLog('warn', 'Usage: follow <player>');
+          return;
+        }
+        await this.performNavigationAction({ action: 'follow', username: target });
+        return;
+      }
+      case 'sethome': {
+        await this.performNavigationAction({ action: 'sethome' });
+        return;
+      }
+      case 'home': {
+        await this.performNavigationAction({ action: 'home' });
+        return;
+      }
+      case 'stopnav': {
+        await this.performNavigationAction({ action: 'stop' });
+        return;
+      }
+      case 'gear': {
+        await this.performInventoryAction({ action: 'equip_best' });
+        return;
+      }
+      case 'dropjunk': {
+        await this.performInventoryAction({ action: 'drop_junk' });
         return;
       }
       case 'jump': {
@@ -546,6 +775,7 @@ export class BotSession {
           this.postAuthExecutedThisSession = false;
           this.autoEatInFlight = false;
           this.startUptimeSync();
+          this.startTelemetrySampler();
           this.scheduleAutoLeaveIfEnabled();
           this.startPostSpawnAuthCheck();
         } else if (detail) {
@@ -556,22 +786,38 @@ export class BotSession {
       onMsAuthPrompt: (prompt: MsAuthPrompt | null) => {
         if (this.deleted) return;
         this.msAuthPrompt = prompt;
+        if (prompt) {
+          notifyBotDiscord(this.config, {
+            kind: 'ms_auth',
+            title: 'Microsoft Sign-In Required',
+            description: `Enter code **${prompt.userCode}** at ${prompt.verificationUri}`,
+          });
+        }
         this.emitState();
       },
       onTelemetry: (data: {
         position?: { x: number; y: number; z: number } | null;
         health?: number | null;
         food?: number | null;
+        radar?: RadarSnapshot | null;
+        inventory?: InventorySnapshot | null;
+        navigation?: NavigationState;
       }) => {
         if (this.deleted) return;
         if (data.position !== undefined) this.playerPosition = data.position;
         if (data.health !== undefined) this.health = data.health;
         if (data.food !== undefined) this.food = data.food;
+        if (data.radar !== undefined) this.latestRadar = data.radar;
+        if (data.inventory !== undefined) this.latestInventory = data.inventory;
+        if (data.navigation !== undefined) this.latestNavigation = data.navigation;
         this.handleTelemetrySafety(data.health, data.food);
-        this.emitState();
+        this.emitTelemetryNow();
       },
       onServerPromptText: (text: string) => {
         this.handleServerPromptText(text);
+      },
+      onChatMessage: (rawMessage: string) => {
+        this.handleIncomingChat(rawMessage);
       },
       onDisconnected: (reason: string, isError: boolean) => {
         this.handleDisconnect(reason, isError);
@@ -591,7 +837,233 @@ export class BotSession {
       this.status = 'crashed';
       this.statusDetail = msg;
       this.appendLog('error', `Critical engine startup failure: ${msg}`);
+      notifyBotDiscord(this.config, {
+        kind: 'crash',
+        title: 'Bot Startup Failure',
+        description: msg,
+      });
       this.emitState();
+    }
+  }
+
+  private emitTelemetryNow(): void {
+    if (this.deleted) return;
+    this.hooks.onTelemetryUpdate({
+      botId: this.config.id,
+      playerPosition: this.playerPosition,
+      health: this.health,
+      food: this.food,
+      radar: this.latestRadar,
+      inventory: this.latestInventory,
+      navigation: this.latestNavigation,
+    });
+  }
+
+  private startTelemetrySampler(): void {
+    this.stopTelemetrySampler();
+    this.sampleWorldAndGuards();
+    this.telemetryInterval = setInterval(() => {
+      if (this.status === 'online' && !this.deleted) {
+        this.sampleWorldAndGuards();
+      }
+    }, 1000);
+  }
+
+  private stopTelemetrySampler(): void {
+    if (this.telemetryInterval) {
+      clearInterval(this.telemetryInterval);
+      this.telemetryInterval = null;
+    }
+  }
+
+  private sampleWorldAndGuards(): void {
+    if (!this.adapter || !this.adapter.isSpawned()) return;
+    const chatCfg = this.config.chatAutomation ?? DEFAULT_CHAT_AUTOMATION_CONFIG;
+    const guard = this.config.proximityGuard ?? DEFAULT_PROXIMITY_GUARD_CONFIG;
+    const gearNav = this.config.gearNav ?? DEFAULT_GEAR_NAV_CONFIG;
+
+    this.latestRadar = this.adapter.getRadarSnapshot?.(chatCfg.trustedPlayers ?? []) ?? null;
+    this.latestInventory = this.adapter.getInventorySnapshot?.() ?? null;
+    this.latestNavigation = this.adapter.getNavigationState?.() ?? this.latestNavigation;
+    this.playerPosition = this.adapter.getCurrentPosition?.() ?? this.playerPosition;
+
+    const now = Date.now();
+
+    // 1. Proximity Guard (runs safe command like /spawn or /home when unknown player approaches)
+    if (
+      guard.enabled &&
+      this.latestRadar?.supported &&
+      this.inGameAuthPhase !== 'checking' &&
+      this.inGameAuthPhase !== 'prompt_detected' &&
+      now - this.lastProximityTriggerMs >= Math.max(5, guard.cooldownSec) * 1000
+    ) {
+      const intruder = this.latestRadar.entities.find(
+        (entity) =>
+          entity.kind === 'player' &&
+          entity.distance <= guard.radiusBlocks &&
+          (!guard.ignoreTrustedPlayers || !entity.whitelisted)
+      );
+
+      if (intruder) {
+        this.lastProximityTriggerMs = now;
+        const cmd = guard.safeCommand.replace(/[\r\n]/g, '').trim() || '/spawn';
+        this.appendLog(
+          'warn',
+          `Proximity Guard: Unknown player "${intruder.name}" spotted ${intruder.distance}m away (<= ${guard.radiusBlocks}m). Running ${cmd}...`
+        );
+        if (guard.pauseAfkOnTrigger) {
+          this.afkController.stop();
+          this.adapter.stopNavigation?.();
+        }
+        try {
+          this.adapter.sendChat(cmd);
+        } catch {
+          // ignore transient send error
+        }
+        if (guard.notifyDiscord) {
+          notifyBotDiscord(this.config, {
+            kind: 'player_near',
+            title: 'Proximity Guard Triggered',
+            description: `**${intruder.name}** entered ${intruder.distance}m radius. Executed \`${cmd}\`.`,
+          });
+        }
+      }
+    }
+
+    // 2. Auto-Gear & Junk Drop every 10 seconds on Java
+    if (
+      (gearNav.autoArmor || gearNav.autoTotem || gearNav.autoDropJunk) &&
+      !this.gearOpInFlight &&
+      now - this.lastGearCheckMs >= 10000 &&
+      this.latestInventory?.supported
+    ) {
+      this.lastGearCheckMs = now;
+      this.gearOpInFlight = true;
+      void (async () => {
+        try {
+          if ((gearNav.autoArmor || gearNav.autoTotem) && this.adapter?.equipBestGear) {
+            const equipped = await this.adapter.equipBestGear({
+              autoArmor: gearNav.autoArmor,
+              autoTotem: gearNav.autoTotem,
+            });
+            if (equipped.length > 0) {
+              this.appendLog('afk', `Auto-Gear equipped: ${equipped.join(', ')}`);
+            }
+          }
+          if (gearNav.autoDropJunk && this.adapter?.dropJunkItems) {
+            const dropped = await this.adapter.dropJunkItems(gearNav.junkItems);
+            if (dropped > 0) {
+              this.appendLog('afk', `Auto-Drop tossed ${dropped} junk item(s).`);
+            }
+          }
+        } catch {
+          // ignore transient inventory move conflict
+        } finally {
+          this.gearOpInFlight = false;
+        }
+      })();
+    }
+
+    // 3. Auto Return-to-Home Drift Recovery
+    if (
+      gearNav.autoReturnHome &&
+      gearNav.homeAnchor &&
+      this.latestNavigation.mode === 'idle' &&
+      this.inGameAuthPhase !== 'checking' &&
+      this.inGameAuthPhase !== 'prompt_detected' &&
+      now - this.lastReturnHomeMs >= 15000 &&
+      this.adapter.isInsideAnchorRadius &&
+      this.adapter.gotoCoordinates &&
+      !this.adapter.isInsideAnchorRadius(gearNav.homeAnchor, gearNav.maxDriftBlocks)
+    ) {
+      this.lastReturnHomeMs = now;
+      const anchor = gearNav.homeAnchor;
+      this.appendLog(
+        'afk',
+        `Drifted beyond ${gearNav.maxDriftBlocks}m from Home Anchor; navigating back to (${anchor.x}, ${anchor.y}, ${anchor.z})...`
+      );
+      void this.adapter.gotoCoordinates(anchor.x, anchor.y, anchor.z, 'Home Anchor').catch(() => {});
+    }
+
+    this.emitTelemetryNow();
+  }
+
+  private handleIncomingChat(rawMessage: string): void {
+    if (this.deleted || this.manualStop || this.status !== 'online' || !this.adapter?.isSpawned()) {
+      return;
+    }
+    if (
+      this.inGameAuthPhase === 'checking' ||
+      this.inGameAuthPhase === 'prompt_detected' ||
+      this.inGameAuthPhase === 'submitting'
+    ) {
+      return;
+    }
+    if (isSelfChatMessage(rawMessage, this.config.username)) {
+      return;
+    }
+
+    const chatCfg = this.config.chatAutomation ?? DEFAULT_CHAT_AUTOMATION_CONFIG;
+    const now = Date.now();
+
+    // 1. Auto-TPA handler
+    if (chatCfg.autoTpaEnabled && now - this.lastTpaAtMs >= 2000) {
+      const requester = detectTpaRequester(rawMessage);
+      if (requester) {
+        const trusted = chatCfg.trustedPlayers.some(
+          (p) => p.trim().toLowerCase() === requester.toLowerCase()
+        );
+        if (chatCfg.autoTpaMode === 'all' || trusted) {
+          this.lastTpaAtMs = now;
+          const delay = 600 + Math.round(Math.random() * 800);
+          setTimeout(() => {
+            if (!this.deleted && !this.manualStop && this.status === 'online' && this.adapter?.isSpawned()) {
+              try {
+                this.adapter.sendChat('/tpaccept');
+                this.appendLog('system', `Auto-TPA accepted teleport request from ${requester}.`);
+              } catch {
+                // ignore
+              }
+            }
+          }, delay);
+          return;
+        }
+      }
+    }
+
+    // 2. Custom Chat Triggers
+    for (const rule of chatCfg.triggers ?? []) {
+      const lastFired = this.triggerCooldowns.get(rule.id) ?? 0;
+      if (now - lastFired < Math.max(3, rule.cooldownSec) * 1000) continue;
+
+      const replyCommand = evaluateChatTrigger(rawMessage, this.config.username, rule);
+      if (replyCommand) {
+        this.triggerCooldowns.set(rule.id, now);
+        const delay = 400 + Math.round(Math.random() * 600);
+        setTimeout(() => {
+          if (!this.deleted && !this.manualStop && this.status === 'online' && this.adapter?.isSpawned()) {
+            try {
+              this.adapter.sendChat(replyCommand);
+              const masked = /^\/(?:login|l|register|reg)\s+/i.test(replyCommand)
+                ? maskAuthCommand(replyCommand)
+                : replyCommand;
+              this.appendLog('system', `Chat Trigger ("${rule.pattern}") -> ${masked}`);
+            } catch {
+              // ignore
+            }
+          }
+        }, delay);
+        break;
+      }
+    }
+
+    // 3. Discord Mention / Whisper alert
+    if (detectMentionOrWhisper(rawMessage, this.config.username)) {
+      notifyBotDiscord(this.config, {
+        kind: 'mention',
+        title: 'In-Game Mention / Whisper',
+        description: rawMessage,
+      });
     }
   }
 
@@ -625,6 +1097,7 @@ export class BotSession {
     const finishAutoLeave = () => {
       if (this.deleted || this.manualStop) return;
       this.stopUptimeSync();
+      this.stopTelemetrySampler();
       this.flushLiveUptime(true);
       this.afkController.stop();
       if (this.adapter) {
@@ -641,6 +1114,9 @@ export class BotSession {
       this.health = null;
       this.food = null;
       this.msAuthPrompt = null;
+      this.latestRadar = null;
+      this.latestInventory = null;
+      this.latestNavigation = { mode: 'idle', targetLabel: null };
       this.resetInGameAuthRuntime();
 
       if (cycle?.autoRejoinAfterLeave) {
@@ -697,6 +1173,7 @@ export class BotSession {
     this.clearAutoLeaveTimer();
     this.clearLeaveDelayTimer();
     this.stopUptimeSync();
+    this.stopTelemetrySampler();
     this.flushLiveUptime(true);
     this.afkController.stop();
     this.adapter = null;
@@ -706,6 +1183,9 @@ export class BotSession {
     this.health = null;
     this.food = null;
     this.msAuthPrompt = null;
+    this.latestRadar = null;
+    this.latestInventory = null;
+    this.latestNavigation = { mode: 'idle', targetLabel: null };
     this.resetInGameAuthRuntime();
     this.autoLeaveAtMs = null;
     this.lastDisconnectReason = reason;
@@ -727,6 +1207,11 @@ export class BotSession {
         'system',
         `Scheduling auto-reconnect attempt ${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ''} in ${(computedDelay / 1000).toFixed(1)}s...`
       );
+      notifyBotDiscord(this.config, {
+        kind: 'disconnect',
+        title: 'Bot Disconnected (Reconnecting)',
+        description: `Reason: ${reason}. Retry #${this.reconnectAttempts} in ${(computedDelay / 1000).toFixed(1)}s.`,
+      });
       this.emitState();
 
       this.clearReconnectTimer();
@@ -748,6 +1233,11 @@ export class BotSession {
           `Auto-reconnect exhausted (${maxAttempts} attempts). Bot marked ${this.status}.`
         );
       }
+      notifyBotDiscord(this.config, {
+        kind: this.status === 'crashed' ? 'crash' : 'disconnect',
+        title: this.status === 'crashed' ? 'Bot Crashed' : 'Bot Went Offline',
+        description: reason || 'Connection ended without active reconnect.',
+      });
       this.emitState();
     }
   }
@@ -778,7 +1268,6 @@ export class BotSession {
       if (this.suppressedScheduleKey === evalRes.windowKey) {
         return;
       }
-      // In start-only modes, only trigger once per windowKey
       if (
         (!this.config.schedule.stopTime && this.config.schedule.mode === 'daily_window') ||
         (this.config.schedule.mode === 'once' && !this.config.schedule.stopAt)
@@ -907,7 +1396,6 @@ export class BotSession {
       if (this.deleted || this.manualStop || this.status !== 'online' || !this.adapter?.isSpawned()) {
         return;
       }
-      // Pause periodic auto-chat while waiting for in-game auth prompt resolution
       if (this.inGameAuthPhase !== 'prompt_detected' && this.inGameAuthPhase !== 'submitting') {
         const picked = msgs[Math.floor(Math.random() * msgs.length)].replace(/[\r\n]/g, '').trim();
         if (picked) {
@@ -940,6 +1428,11 @@ export class BotSession {
         'warn',
         `Low-health safety guard triggered (HP ${health}/20 <= ${safety.lowHealthThreshold}). Disconnecting immediately to protect bot.`
       );
+      notifyBotDiscord(this.config, {
+        kind: 'low_health',
+        title: 'Low-Health Emergency Disconnect',
+        description: `HP dropped to **${health}/20** (threshold ${safety.lowHealthThreshold}). Bot disconnected immediately.`,
+      });
       this.stop(`Low-health guard (HP ${health}/20)`, true);
       return;
     }
@@ -1049,7 +1542,6 @@ export class BotSession {
       return;
     }
 
-    // 'register' (first-time join) or 'login'
     this.clearJoinGraceTimer();
     if (authCfg.holdAfkUntilAuth && this.afkController.isRunning()) {
       this.afkController.stop();
@@ -1098,7 +1590,6 @@ export class BotSession {
           this.inGameAuthAttempts += 1;
           this.lastInGameAuthSentAtMs = Date.now();
           this.appendLog('system', `Auto-sent ${actionKind} (${maskAuthCommand(cmd)})`);
-          // Fallback release in case server does not print an explicit success message
           this.clearJoinGraceTimer();
           this.joinGraceTimer = setTimeout(() => {
             this.joinGraceTimer = null;

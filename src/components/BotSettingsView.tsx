@@ -1,37 +1,61 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Bot,
   CalendarClock,
   Check,
+  Compass,
   HeartPulse,
   Info,
   KeyRound,
   MessageSquarePlus,
+  Plus,
   Save,
+  Send,
+  Shield,
   ShieldCheck,
   Timer,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatConnectionMode } from '../lib/formatters';
 import {
+  DEFAULT_ALERT_CONFIG,
   DEFAULT_AUTO_CYCLE_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
+  DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
   type AfkActivityConfig,
+  type AlertConfig,
   type AutoCycleConfig,
   type AutomationConfig,
   type BotScheduleConfig,
   type BotView,
+  type ChatAutomationConfig,
+  type ChatTriggerRule,
+  type GearNavConfig,
   type InGameAuthCommandFormat,
   type InGameAuthConfig,
+  type ProximityGuardConfig,
   type ReconnectConfig,
   type SafetyConfig,
 } from '../shared/types';
 
-type SettingsSubTab = 'schedule' | 'automation' | 'afk' | 'auth' | 'safety' | 'protocol';
+type SettingsSubTab =
+  | 'schedule'
+  | 'automation'
+  | 'triggers'
+  | 'gear'
+  | 'alerts'
+  | 'afk'
+  | 'auth'
+  | 'safety'
+  | 'protocol';
 
 const DAY_LABELS = [
   { id: 0, label: 'Sun' },
@@ -115,9 +139,21 @@ export function BotSettingsView({
     activeBot?.config.automation ?? null
   );
   const [safety, setSafety] = useState<SafetyConfig | null>(activeBot?.config.safety ?? null);
+  const [chatAutomation, setChatAutomation] = useState<ChatAutomationConfig | null>(
+    activeBot?.config.chatAutomation ?? null
+  );
+  const [proximityGuard, setProximityGuard] = useState<ProximityGuardConfig | null>(
+    activeBot?.config.proximityGuard ?? null
+  );
+  const [gearNav, setGearNav] = useState<GearNavConfig | null>(activeBot?.config.gearNav ?? null);
+  const [alerts, setAlerts] = useState<AlertConfig | null>(activeBot?.config.alerts ?? null);
 
   const [joinCommandsText, setJoinCommandsText] = useState('');
   const [autoChatMessagesText, setAutoChatMessagesText] = useState('');
+  const [trustedPlayersInput, setTrustedPlayersInput] = useState('');
+  const [junkItemsInput, setJunkItemsInput] = useState('');
+  const [botWebhookInput, setBotWebhookInput] = useState('');
+  const [webhookBusy, setWebhookBusy] = useState(false);
   const [inGamePasswordInput, setInGamePasswordInput] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [allowedBlocksInput, setAllowedBlocksInput] = useState('');
@@ -135,6 +171,7 @@ export function BotSettingsView({
   useEffect(() => {
     setFeedback(null);
     setInGamePasswordInput('');
+    setBotWebhookInput('');
   }, [activeBot?.config.id]);
 
   useEffect(() => {
@@ -142,6 +179,17 @@ export function BotSettingsView({
       const nextAutomation = structuredClone(
         activeBot.config.automation ?? DEFAULT_AUTOMATION_CONFIG
       );
+      const nextChatAutomation = structuredClone(
+        activeBot.config.chatAutomation ?? DEFAULT_CHAT_AUTOMATION_CONFIG
+      );
+      const nextProximityGuard = structuredClone(
+        activeBot.config.proximityGuard ?? DEFAULT_PROXIMITY_GUARD_CONFIG
+      );
+      const nextGearNav = structuredClone(
+        activeBot.config.gearNav ?? DEFAULT_GEAR_NAV_CONFIG
+      );
+      const nextAlerts = structuredClone(activeBot.config.alerts ?? DEFAULT_ALERT_CONFIG);
+
       setAfk(structuredClone(activeBot.config.afk));
       setReconnect(structuredClone(activeBot.config.reconnect));
       setSchedule(structuredClone(activeBot.config.schedule ?? DEFAULT_SCHEDULE_CONFIG));
@@ -151,8 +199,14 @@ export function BotSettingsView({
       );
       setAutomation(nextAutomation);
       setSafety(structuredClone(activeBot.config.safety ?? DEFAULT_SAFETY_CONFIG));
+      setChatAutomation(nextChatAutomation);
+      setProximityGuard(nextProximityGuard);
+      setGearNav(nextGearNav);
+      setAlerts(nextAlerts);
       setJoinCommandsText(nextAutomation.joinCommands.join('\n'));
       setAutoChatMessagesText(nextAutomation.autoChatMessages.join('\n'));
+      setTrustedPlayersInput(nextChatAutomation.trustedPlayers.join(', '));
+      setJunkItemsInput(nextGearNav.junkItems.join(', '));
       setAllowedBlocksInput(activeBot.config.afk.breakBlock.allowedBlocks.join(', '));
     }
   }, [activeBot?.config.id, activeBot?.config.updatedAt]);
@@ -165,7 +219,11 @@ export function BotSettingsView({
     !autoCycle ||
     !inGameAuth ||
     !automation ||
-    !safety
+    !safety ||
+    !chatAutomation ||
+    !proximityGuard ||
+    !gearNav ||
+    !alerts
   ) {
     return (
       <div className="bg-[#12161B] border border-[#242B35] rounded-xl p-12 text-center">
@@ -270,12 +328,63 @@ export function BotSettingsView({
       return;
     }
 
+    const parsedTrusted = trustedPlayersInput
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 30);
+
+    for (const player of parsedTrusted) {
+      if (!/^[a-zA-Z0-9_ ]{2,20}$/.test(player)) {
+        setFeedback({
+          type: 'error',
+          text: `Invalid trusted username "${player}". Usernames must be 2–20 valid characters.`,
+        });
+        return;
+      }
+    }
+
+    for (const rule of chatAutomation.triggers) {
+      if (!rule.pattern.trim() || !rule.actionCommand.trim()) {
+        setFeedback({
+          type: 'error',
+          text: 'Every chat trigger rule requires both a match pattern and an action command.',
+        });
+        return;
+      }
+      if (rule.matchType === 'regex') {
+        try {
+          new RegExp(rule.pattern, 'i');
+        } catch {
+          setFeedback({
+            type: 'error',
+            text: `Invalid regex pattern "${rule.pattern}" in chat trigger rules.`,
+          });
+          return;
+        }
+      }
+    }
+
+    if (proximityGuard.enabled && !proximityGuard.safeCommand.trim()) {
+      setFeedback({
+        type: 'error',
+        text: 'Proximity Guard requires a safe fallback command (e.g. /spawn or /home).',
+      });
+      return;
+    }
+
     setSaving(true);
     try {
       const blocks = allowedBlocksInput
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+
+      const parsedJunkItems = junkItemsInput
+        .split(/[,\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 40);
 
       const payloadAfk: AfkActivityConfig = {
         ...afk,
@@ -297,6 +406,22 @@ export function BotSettingsView({
         autoChatMessages: parsedAutoChatMessages,
       };
 
+      const payloadChatAutomation: ChatAutomationConfig = {
+        ...chatAutomation,
+        trustedPlayers: parsedTrusted,
+        triggers: chatAutomation.triggers.map((t) => ({
+          ...t,
+          pattern: t.pattern.trim(),
+          actionCommand: t.actionCommand.trim(),
+        })),
+      };
+
+      const payloadGearNav: GearNavConfig = {
+        ...gearNav,
+        junkItems:
+          parsedJunkItems.length > 0 ? parsedJunkItems : DEFAULT_GEAR_NAV_CONFIG.junkItems,
+      };
+
       const res = await api.updateBot(config.id, {
         afk: payloadAfk,
         reconnect,
@@ -305,11 +430,18 @@ export function BotSettingsView({
         inGameAuth,
         automation: payloadAutomation,
         safety,
+        chatAutomation: payloadChatAutomation,
+        proximityGuard: {
+          ...proximityGuard,
+          safeCommand: proximityGuard.safeCommand.trim() || '/spawn',
+        },
+        gearNav: payloadGearNav,
+        alerts,
       });
       onBotUpdated(res.bot);
       setFeedback({
         type: 'ok',
-        text: 'All bot schedule, delay, automation, AFK, safety, and auth settings saved.',
+        text: 'All bot schedule, automation, guard, gear, Discord, AFK, and safety settings saved.',
       });
     } catch (err) {
       setFeedback({
@@ -412,9 +544,98 @@ export function BotSettingsView({
     }
   };
 
+  const handleSaveBotWebhook = async () => {
+    setFeedback(null);
+    setWebhookBusy(true);
+    try {
+      const res = await api.saveBotDiscordWebhook(config.id, botWebhookInput.trim());
+      setBotWebhookInput('');
+      onBotUpdated(res.bot);
+      setFeedback({
+        type: 'ok',
+        text: 'Bot custom Discord webhook saved privately on the server.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save custom Discord webhook.',
+      });
+    } finally {
+      setWebhookBusy(false);
+    }
+  };
+
+  const handleClearBotWebhook = async () => {
+    setFeedback(null);
+    setWebhookBusy(true);
+    try {
+      const res = await api.clearBotDiscordWebhook(config.id);
+      onBotUpdated(res.bot);
+      setFeedback({ type: 'ok', text: 'Custom bot Discord webhook cleared.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to clear custom Discord webhook.',
+      });
+    } finally {
+      setWebhookBusy(false);
+    }
+  };
+
+  const handleTestBotWebhook = async () => {
+    setFeedback(null);
+    setWebhookBusy(true);
+    try {
+      await api.testBotDiscordWebhook(config.id, botWebhookInput.trim() || undefined);
+      setFeedback({ type: 'ok', text: `Test alert sent to Discord for ${config.name}.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Discord webhook test failed.',
+      });
+    } finally {
+      setWebhookBusy(false);
+    }
+  };
+
+  const handleAddTriggerRule = () => {
+    if (chatAutomation.triggers.length >= 25) return;
+    const newRule: ChatTriggerRule = {
+      id: `trig_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      enabled: true,
+      pattern: 'tp',
+      matchType: 'contains',
+      actionCommand: '/tpa {player}',
+      cooldownSec: 15,
+    };
+    setChatAutomation({
+      ...chatAutomation,
+      triggers: [...chatAutomation.triggers, newRule],
+    });
+  };
+
+  const handleUpdateTriggerRule = (id: string, patch: Partial<ChatTriggerRule>) => {
+    setChatAutomation({
+      ...chatAutomation,
+      triggers: chatAutomation.triggers.map((rule) =>
+        rule.id === id ? { ...rule, ...patch } : rule
+      ),
+    });
+  };
+
+  const handleRemoveTriggerRule = (id: string) => {
+    setChatAutomation({
+      ...chatAutomation,
+      triggers: chatAutomation.triggers.filter((rule) => rule.id !== id),
+    });
+  };
+
   const tabs: Array<{ id: SettingsSubTab; label: string }> = [
     { id: 'schedule', label: 'Schedule & Timing' },
-    { id: 'automation', label: 'Join Commands & Chat' },
+    { id: 'automation', label: 'Join & Chat' },
+    { id: 'triggers', label: 'Triggers & Guard' },
+    { id: 'gear', label: 'Gear & Nav' },
+    { id: 'alerts', label: 'Discord Alerts' },
     { id: 'afk', label: 'Smart AFK' },
     { id: 'auth', label: 'Anti-Login & Auth' },
     { id: 'safety', label: 'Safety & Reconnect' },
@@ -1041,6 +1262,617 @@ export function BotSettingsView({
                 </div>
               </section>
             </>
+          )}
+
+          {subTab === 'triggers' && (
+            <>
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="pb-4 border-b border-[#242B35]">
+                  <div className="flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Trusted Whitelist &amp; Auto-TPA
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Define trusted usernames for Auto-TPA acceptance and Proximity Guard exclusions.
+                  </p>
+                </div>
+
+                <div className="space-y-4 text-xs">
+                  <label className="block space-y-1.5">
+                    <span className="text-slate-300 font-medium">
+                      Trusted Player Whitelist (comma or newline separated, max 30)
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={trustedPlayersInput}
+                      onChange={(e) => setTrustedPlayersInput(e.target.value)}
+                      placeholder="Steve, Alex, MyMainAccount"
+                      className="w-full px-3 py-2 font-mono bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                    />
+                  </label>
+
+                  <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">
+                          Auto-Accept Teleport Requests (/tpaccept)
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          Automatically accepts incoming server TPA prompts with human-like delay.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Enable Auto-TPA"
+                        checked={chatAutomation.autoTpaEnabled}
+                        onChange={(e) =>
+                          setChatAutomation({ ...chatAutomation, autoTpaEnabled: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <div
+                      className={`max-w-xs space-y-1 ${
+                        !chatAutomation.autoTpaEnabled ? 'opacity-50 pointer-events-none' : ''
+                      }`}
+                    >
+                      <span className="text-slate-400">Allowed TPA Senders</span>
+                      <select
+                        value={chatAutomation.autoTpaMode}
+                        onChange={(e) =>
+                          setChatAutomation({
+                            ...chatAutomation,
+                            autoTpaMode: e.target.value as 'whitelist_only' | 'all',
+                          })
+                        }
+                        className="w-full px-3 py-2 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                      >
+                        <option value="whitelist_only">Trusted Whitelist Only</option>
+                        <option value="all">Accept From Anyone</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Custom Chat Trigger Rules
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Match incoming chat lines and run commands or replies. Supports{' '}
+                      <code className="font-mono">{'{player}'}</code> placeholder.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={chatAutomation.triggers.length >= 25}
+                    onClick={handleAddTriggerRule}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#181D24] hover:bg-emerald-950/60 border border-[#242B35] hover:border-emerald-500/40 text-emerald-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Rule</span>
+                  </button>
+                </div>
+
+                {chatAutomation.triggers.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    No chat triggers configured yet. Click &quot;Add Rule&quot; to auto-respond to keywords or whispers.
+                  </p>
+                ) : (
+                  <div className="space-y-3 text-xs">
+                    {chatAutomation.triggers.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+                      >
+                        <label className="sm:col-span-1 flex items-center gap-1.5 pb-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={rule.enabled}
+                            onChange={(e) =>
+                              handleUpdateTriggerRule(rule.id, { enabled: e.target.checked })
+                            }
+                            className="w-4 h-4 accent-emerald-500"
+                          />
+                          <span className="sm:hidden text-slate-300">Active</span>
+                        </label>
+
+                        <label className="sm:col-span-2 space-y-1">
+                          <span className="text-slate-400">Match</span>
+                          <select
+                            value={rule.matchType}
+                            onChange={(e) =>
+                              handleUpdateTriggerRule(rule.id, {
+                                matchType: e.target.value as ChatTriggerRule['matchType'],
+                              })
+                            }
+                            className="w-full px-2.5 py-2 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          >
+                            <option value="contains">Contains</option>
+                            <option value="exact">Exact</option>
+                            <option value="regex">Regex</option>
+                          </select>
+                        </label>
+
+                        <label className="sm:col-span-3 space-y-1">
+                          <span className="text-slate-400">Pattern</span>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={rule.pattern}
+                            onChange={(e) =>
+                              handleUpdateTriggerRule(rule.id, { pattern: e.target.value })
+                            }
+                            className="w-full px-2.5 py-2 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          />
+                        </label>
+
+                        <label className="sm:col-span-4 space-y-1">
+                          <span className="text-slate-400">Response / Command</span>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={rule.actionCommand}
+                            onChange={(e) =>
+                              handleUpdateTriggerRule(rule.id, { actionCommand: e.target.value })
+                            }
+                            className="w-full px-2.5 py-2 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          />
+                        </label>
+
+                        <label className="sm:col-span-1 space-y-1">
+                          <span className="text-slate-400">CD (s)</span>
+                          <input
+                            type="number"
+                            min={3}
+                            max={3600}
+                            value={rule.cooldownSec}
+                            onChange={(e) =>
+                              handleUpdateTriggerRule(rule.id, {
+                                cooldownSec: Math.max(3, Math.min(3600, Number(e.target.value))),
+                              })
+                            }
+                            className="w-full px-2 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          />
+                        </label>
+
+                        <div className="sm:col-span-1 flex justify-end pb-1">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTriggerRule(rule.id)}
+                            title="Delete trigger rule"
+                            className="p-2 rounded-lg bg-[#181D24] hover:bg-rose-950/60 border border-[#242B35] text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Unknown Player Proximity Guard (Java)
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Executes a safe command like <code className="font-mono">/spawn</code> or{' '}
+                      <code className="font-mono">/home</code> when an untrusted player enters radar range.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={config.edition !== 'java'}
+                      checked={config.edition === 'java' ? proximityGuard.enabled : false}
+                      onChange={(e) =>
+                        setProximityGuard({ ...proximityGuard, enabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-500 disabled:opacity-40"
+                    />
+                    <span>Enable Guard</span>
+                  </label>
+                </div>
+
+                <div
+                  className={`space-y-4 text-xs ${
+                    !proximityGuard.enabled || config.edition !== 'java'
+                      ? 'opacity-50 pointer-events-none'
+                      : ''
+                  }`}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Trigger Radius (blocks, 4–64)</span>
+                      <input
+                        type="number"
+                        min={4}
+                        max={64}
+                        value={proximityGuard.radiusBlocks}
+                        onChange={(e) =>
+                          setProximityGuard({
+                            ...proximityGuard,
+                            radiusBlocks: Math.max(4, Math.min(64, Number(e.target.value))),
+                          })
+                        }
+                        className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Safe Command</span>
+                      <input
+                        type="text"
+                        maxLength={150}
+                        value={proximityGuard.safeCommand}
+                        onChange={(e) =>
+                          setProximityGuard({ ...proximityGuard, safeCommand: e.target.value })
+                        }
+                        placeholder="/spawn"
+                        className="w-full px-3 py-2 font-mono bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Cooldown (seconds, 5–600)</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={600}
+                        value={proximityGuard.cooldownSec}
+                        onChange={(e) =>
+                          setProximityGuard({
+                            ...proximityGuard,
+                            cooldownSec: Math.max(5, Math.min(600, Number(e.target.value))),
+                          })
+                        }
+                        className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap gap-6 text-slate-200">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={proximityGuard.ignoreTrustedPlayers}
+                        onChange={(e) =>
+                          setProximityGuard({
+                            ...proximityGuard,
+                            ignoreTrustedPlayers: e.target.checked,
+                          })
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span>Ignore Trusted Whitelist</span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={proximityGuard.pauseAfkOnTrigger}
+                        onChange={(e) =>
+                          setProximityGuard({
+                            ...proximityGuard,
+                            pauseAfkOnTrigger: e.target.checked,
+                          })
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span>Pause Smart AFK on Trigger</span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={proximityGuard.notifyDiscord}
+                        onChange={(e) =>
+                          setProximityGuard({
+                            ...proximityGuard,
+                            notifyDiscord: e.target.checked,
+                          })
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span>Send Discord Alert</span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+            </>
+          )}
+
+          {subTab === 'gear' && (
+            <>
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="pb-4 border-b border-[#242B35]">
+                  <div className="flex items-center gap-2">
+                    <Compass className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Auto-Armor, Totem Offhand &amp; Pathfinder Recovery (Java)
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Automatically upgrades armor, holds Totem of Undying in offhand, drops farm junk, and recovers AFK position drift.
+                  </p>
+                </div>
+
+                {config.edition !== 'java' && (
+                  <div className="p-3 rounded-lg bg-[#0B0E11] border border-[#242B35] flex items-start gap-2 text-xs text-amber-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      Bedrock packet protocol does not expose chunk terrain or inventory slots; Gear &amp; Pathfinder automation applies to Java bots only.
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  className={`space-y-4 text-xs ${
+                    config.edition !== 'java' ? 'opacity-50 pointer-events-none' : ''
+                  }`}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">Auto-Equip Best Armor</div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          Equips highest-tier helmet, chestplate, leggings, and boots found in inventory.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={gearNav.autoArmor}
+                        onChange={(e) => setGearNav({ ...gearNav, autoArmor: e.target.checked })}
+                        className="w-4 h-4 accent-emerald-500 mt-0.5 shrink-0"
+                      />
+                    </label>
+
+                    <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">Auto Totem Offhand</div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          Automatically swaps a Totem of Undying into your offhand whenever empty.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={gearNav.autoTotem}
+                        onChange={(e) => setGearNav({ ...gearNav, autoTotem: e.target.checked })}
+                        className="w-4 h-4 accent-emerald-500 mt-0.5 shrink-0"
+                      />
+                    </label>
+
+                    <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">Auto-Drop Farm Junk</div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          Periodically tosses listed junk items so inventories never clog during AFK farms.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={gearNav.autoDropJunk}
+                        onChange={(e) => setGearNav({ ...gearNav, autoDropJunk: e.target.checked })}
+                        className="w-4 h-4 accent-emerald-500 mt-0.5 shrink-0"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-slate-300 font-medium">
+                      Junk Item IDs (comma or newline separated, max 40)
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={junkItemsInput}
+                      onChange={(e) => setJunkItemsInput(e.target.value)}
+                      placeholder="rotten_flesh, poisonous_potato, string, spider_eye, bone, gravel"
+                      className="w-full px-3 py-2 font-mono bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                    />
+                  </label>
+
+                  <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">
+                          Auto Return-to-Home Drift Recovery
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          Pathfinds back to your saved Home Anchor if water, mobs, or random walking push the bot too far.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Enable Auto Return-to-Home"
+                        checked={gearNav.autoReturnHome}
+                        onChange={(e) =>
+                          setGearNav({ ...gearNav, autoReturnHome: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Max Drift Distance (blocks, 2–64)</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={64}
+                          value={gearNav.maxDriftBlocks}
+                          onChange={(e) =>
+                            setGearNav({
+                              ...gearNav,
+                              maxDriftBlocks: Math.max(2, Math.min(64, Number(e.target.value))),
+                            })
+                          }
+                          className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+
+                      <div className="p-3 rounded-lg bg-[#12161B] border border-[#242B35] flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-slate-400">Saved Home Anchor</div>
+                          <div className="font-mono tabular-nums text-slate-200 mt-0.5">
+                            {gearNav.homeAnchor
+                              ? `${gearNav.homeAnchor.x}, ${gearNav.homeAnchor.y}, ${gearNav.homeAnchor.z}`
+                              : 'Not set (use Set Home in Live Console)'}
+                          </div>
+                        </div>
+                        {gearNav.homeAnchor && (
+                          <button
+                            type="button"
+                            onClick={() => setGearNav({ ...gearNav, homeAnchor: null })}
+                            className="px-2.5 py-1 rounded bg-[#181D24] hover:bg-rose-950/60 border border-[#242B35] text-slate-300 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </>
+          )}
+
+          {subTab === 'alerts' && (
+            <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <BellRing className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Discord Webhook Alerts &amp; Crash Pings
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Receive real-time Discord embeds for crashes, disconnects, low health, Device Code auth, and radar proximity events.
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alerts.enabled}
+                    onChange={(e) => setAlerts({ ...alerts, enabled: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-500"
+                  />
+                  <span>Enable Discord Alerts</span>
+                </label>
+              </div>
+
+              <div className={`space-y-4 text-xs ${!alerts.enabled ? 'opacity-50 pointer-events-none' : ''}`}>
+                <label className="flex items-center gap-2.5 text-sm text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alerts.useGlobalWebhook}
+                    onChange={(e) => setAlerts({ ...alerts, useGlobalWebhook: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-500"
+                  />
+                  <span>Inherit Global Workspace Discord Webhook (configured in Platform Settings)</span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {(
+                    [
+                      ['onCrash', 'Bot Crash / Fatal Error'],
+                      ['onDisconnect', 'Unexpected Disconnect / Kick'],
+                      ['onLowHealth', 'Low-Health Emergency'],
+                      ['onMsAuth', 'Microsoft Device Code Prompt'],
+                      ['onPlayerNear', 'Unknown Player Nearby'],
+                      ['onMention', 'In-Game Whisper / Name Mention'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label
+                      key={key}
+                      className="p-3 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-slate-200">{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={alerts[key]}
+                        onChange={(e) => setAlerts({ ...alerts, [key]: e.target.checked })}
+                        className="w-4 h-4 accent-emerald-500 shrink-0"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-medium text-slate-100">
+                      Custom Per-Bot Discord Webhook Override
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      Overrides the global webhook for this bot only. Stored privately on the server.
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono ${
+                      alerts.hasCustomWebhook ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                  >
+                    {alerts.hasCustomWebhook ? 'Custom webhook saved' : 'None saved'}
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={botWebhookInput}
+                    onChange={(e) => setBotWebhookInput(e.target.value)}
+                    placeholder={
+                      alerts.hasCustomWebhook
+                        ? 'Enter new https://discord.com/api/webhooks/... URL to replace'
+                        : 'https://discord.com/api/webhooks/...'
+                    }
+                    className="flex-1 px-3 py-2 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100 placeholder:text-slate-600"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={webhookBusy || !botWebhookInput.trim()}
+                      onClick={() => void handleSaveBotWebhook()}
+                      className="px-3.5 py-2 font-semibold rounded-lg bg-[#181D24] hover:bg-emerald-950/60 border border-[#2D3643] hover:border-emerald-500/50 text-slate-100 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                    >
+                      Save Override
+                    </button>
+                    <button
+                      type="button"
+                      disabled={webhookBusy}
+                      onClick={() => void handleTestBotWebhook()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 font-medium rounded-lg bg-[#181D24] hover:bg-[#1F2630] border border-[#242B35] text-slate-200 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                    >
+                      <Send className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Send Test Ping</span>
+                    </button>
+                    {alerts.hasCustomWebhook && (
+                      <button
+                        type="button"
+                        disabled={webhookBusy}
+                        onClick={() => void handleClearBotWebhook()}
+                        className="px-3.5 py-2 font-medium rounded-lg border border-[#242B35] bg-[#181D24] hover:bg-rose-950/50 hover:border-rose-500/40 text-slate-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
           )}
 
           {subTab === 'afk' && (

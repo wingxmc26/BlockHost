@@ -1,8 +1,19 @@
 import mineflayer, { type Bot } from 'mineflayer';
+import pathfinderPkg from 'mineflayer-pathfinder';
 import { store } from '../../storage/store.ts';
-import type { BotConfig, SupportedAfkFeatures } from '../../../src/shared/types.ts';
+import type {
+  BotConfig,
+  HomeAnchorPoint,
+  InventorySlotItem,
+  InventorySnapshot,
+  NavigationState,
+  RadarEntity,
+  RadarSnapshot,
+  SupportedAfkFeatures,
+} from '../../../src/shared/types.ts';
 import type { BotEngineAdapter, EngineCallbacks, WalkDirection } from './types.ts';
 
+const { pathfinder, Movements, goals } = pathfinderPkg;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const EDIBLE_FOOD_NAMES = new Set([
@@ -31,6 +42,61 @@ const EDIBLE_FOOD_NAMES = new Set([
   'honey_bottle',
 ]);
 
+const ARMOR_SLOTS: Array<{
+  dest: 'head' | 'torso' | 'legs' | 'feet';
+  slotIndex: number;
+  suffixes: string[];
+}> = [
+  { dest: 'head', slotIndex: 5, suffixes: ['_helmet', 'turtle_helmet'] },
+  { dest: 'torso', slotIndex: 6, suffixes: ['_chestplate'] },
+  { dest: 'legs', slotIndex: 7, suffixes: ['_leggings'] },
+  { dest: 'feet', slotIndex: 8, suffixes: ['_boots'] },
+];
+
+function getArmorTierRank(itemName: string): number {
+  const lower = itemName.toLowerCase();
+  if (lower.startsWith('netherite_')) return 6;
+  if (lower.startsWith('diamond_')) return 5;
+  if (lower.startsWith('iron_') || lower === 'turtle_helmet') return 4;
+  if (lower.startsWith('chainmail_')) return 3;
+  if (lower.startsWith('golden_')) return 2;
+  if (lower.startsWith('leather_')) return 1;
+  return 0;
+}
+
+const HOSTILE_MOB_NAMES = new Set([
+  'zombie',
+  'skeleton',
+  'creeper',
+  'spider',
+  'cave_spider',
+  'enderman',
+  'witch',
+  'slime',
+  'drowned',
+  'husk',
+  'stray',
+  'phantom',
+  'pillager',
+  'vindicator',
+  'evoker',
+  'ravager',
+  'blaze',
+  'ghast',
+  'magma_cube',
+  'wither_skeleton',
+  'piglin_brute',
+  'hoglin',
+  'warden',
+  'breeze',
+  'guardian',
+  'elder_guardian',
+  'shulker',
+  'silverfish',
+  'endermite',
+  'vex',
+]);
+
 export const JAVA_SUPPORTED_AFK: SupportedAfkFeatures = {
   randomWalk: { supported: true },
   jump: { supported: true },
@@ -46,6 +112,8 @@ export class JavaBotEngine implements BotEngineAdapter {
   private spawned = false;
   private disposed = false;
   private disconnectedNotified = false;
+  private pathfinderLoaded = false;
+  private navigationState: NavigationState = { mode: 'idle', targetLabel: null };
 
   constructor(config: BotConfig, callbacks: EngineCallbacks) {
     this.config = config;
@@ -58,6 +126,20 @@ export class JavaBotEngine implements BotEngineAdapter {
 
   public isSpawned(): boolean {
     return this.spawned && this.bot !== null && !this.disposed;
+  }
+
+  public getNavigationState(): NavigationState {
+    return this.navigationState;
+  }
+
+  public getCurrentPosition(): { x: number; y: number; z: number } | null {
+    if (!this.bot || !this.spawned || !this.bot.entity?.position) return null;
+    const p = this.bot.entity.position;
+    return {
+      x: Number(p.x.toFixed(2)),
+      y: Number(p.y.toFixed(2)),
+      z: Number(p.z.toFixed(2)),
+    };
   }
 
   private notifyDisconnected(reason: string, isError: boolean): void {
@@ -131,16 +213,21 @@ export class JavaBotEngine implements BotEngineAdapter {
       bot.on('spawn', () => {
         if (this.disposed) return;
         this.spawned = true;
+        if (!this.pathfinderLoaded) {
+          try {
+            bot.loadPlugin(pathfinder);
+            const movements = new Movements(bot);
+            movements.allowSprinting = true;
+            bot.pathfinder.setMovements(movements);
+            this.pathfinderLoaded = true;
+          } catch {
+            // Non-fatal if pathfinder movements fail to initialize on edge custom servers
+          }
+        }
         this.callbacks.onMsAuthPrompt(null);
         this.callbacks.onStatusChange('online');
         this.callbacks.onTelemetry({
-          position: bot.entity?.position
-            ? {
-                x: Number(bot.entity.position.x.toFixed(2)),
-                y: Number(bot.entity.position.y.toFixed(2)),
-                z: Number(bot.entity.position.z.toFixed(2)),
-              }
-            : null,
+          position: this.getCurrentPosition(),
           health: typeof bot.health === 'number' ? Math.round(bot.health) : null,
           food: typeof bot.food === 'number' ? Math.round(bot.food) : null,
         });
@@ -168,6 +255,7 @@ export class JavaBotEngine implements BotEngineAdapter {
 
       bot.on('death', () => {
         if (this.disposed) return;
+        this.navigationState = { mode: 'idle', targetLabel: null };
         this.callbacks.onLog('warn', 'Bot died in-game; awaiting respawn.');
       });
 
@@ -176,7 +264,8 @@ export class JavaBotEngine implements BotEngineAdapter {
         const clean = message.trim();
         if (!clean) return;
         this.callbacks.onServerPromptText?.(clean);
-        if (position === 'game_info') return; // skip noisy actionbar spam in console
+        if (position === 'game_info') return;
+        this.callbacks.onChatMessage?.(clean);
         this.callbacks.onLog('chat', clean);
       });
 
@@ -222,8 +311,14 @@ export class JavaBotEngine implements BotEngineAdapter {
 
   public disconnect(reason = 'Stopped by user'): void {
     this.disposed = true;
+    this.navigationState = { mode: 'idle', targetLabel: null };
     this.callbacks.onMsAuthPrompt(null);
     if (this.bot) {
+      try {
+        this.bot.pathfinder?.stop();
+      } catch {
+        // ignore
+      }
       try {
         this.bot.clearControlStates();
       } catch {
@@ -244,7 +339,14 @@ export class JavaBotEngine implements BotEngineAdapter {
 
   private cleanupBot(): void {
     this.spawned = false;
+    this.pathfinderLoaded = false;
+    this.navigationState = { mode: 'idle', targetLabel: null };
     if (this.bot) {
+      try {
+        this.bot.pathfinder?.stop();
+      } catch {
+        // ignore
+      }
       try {
         this.bot.clearControlStates();
       } catch {
@@ -263,9 +365,8 @@ export class JavaBotEngine implements BotEngineAdapter {
   }
 
   public async performWalk(direction: WalkDirection, durationMs: number): Promise<void> {
-    if (!this.bot || !this.spawned) return;
+    if (!this.bot || !this.spawned || this.navigationState.mode !== 'idle') return;
     try {
-      // Slight human-like yaw jitter before walking
       const yawJitter = (Math.random() - 0.5) * 0.8;
       await this.bot.look(this.bot.entity.yaw + yawJitter, this.bot.entity.pitch, false);
       this.bot.setControlState(direction, true);
@@ -308,7 +409,9 @@ export class JavaBotEngine implements BotEngineAdapter {
   }
 
   public async performLook(yawDelta: number, pitchDelta: number): Promise<void> {
-    if (!this.bot || !this.spawned || !this.bot.entity) return;
+    if (!this.bot || !this.spawned || !this.bot.entity || this.navigationState.mode !== 'idle') {
+      return;
+    }
     const nextYaw = this.bot.entity.yaw + yawDelta;
     const rawPitch = this.bot.entity.pitch + pitchDelta;
     const clampedPitch = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, rawPitch));
@@ -316,7 +419,9 @@ export class JavaBotEngine implements BotEngineAdapter {
   }
 
   public async performBreakBlock(allowedBlocks: string[]): Promise<string | null> {
-    if (!this.bot || !this.spawned || allowedBlocks.length === 0) return null;
+    if (!this.bot || !this.spawned || allowedBlocks.length === 0 || this.navigationState.mode !== 'idle') {
+      return null;
+    }
     const allowedSet = new Set(allowedBlocks.map((b) => b.trim().toLowerCase()));
     const block = this.bot.findBlock({
       matching: (b) => Boolean(b && allowedSet.has(b.name.toLowerCase())),
@@ -351,6 +456,251 @@ export class JavaBotEngine implements BotEngineAdapter {
   public getPlayerNames(): string[] {
     if (!this.bot || !this.bot.players) return [];
     return Object.keys(this.bot.players);
+  }
+
+  public getRadarSnapshot(trustedPlayers: string[]): RadarSnapshot | null {
+    if (!this.bot || !this.spawned || !this.bot.entity?.position) return null;
+    const selfPos = this.bot.entity.position;
+    const trustedSet = new Set(trustedPlayers.map((p) => p.trim().toLowerCase()));
+    const entities: RadarEntity[] = [];
+
+    for (const entity of Object.values(this.bot.entities)) {
+      if (!entity || entity === this.bot.entity || !entity.position) continue;
+      const dx = entity.position.x - selfPos.x;
+      const dy = entity.position.y - selfPos.y;
+      const dz = entity.position.z - selfPos.z;
+      const distance = Math.hypot(dx, dy, dz);
+      if (distance > 64) continue;
+
+      const entityType = String(entity.type || '').toLowerCase();
+      let kind: RadarEntity['kind'] | null = null;
+      let name = '';
+      if (entityType === 'player') {
+        kind = 'player';
+        name = entity.username || 'Player';
+      } else if (
+        entityType === 'hostile' ||
+        entity.kind === 'Hostile mobs' ||
+        (entity.name && HOSTILE_MOB_NAMES.has(entity.name.toLowerCase()))
+      ) {
+        kind = 'hostile';
+        name = entity.displayName || entity.name || 'Hostile';
+      } else if (
+        entityType === 'mob' ||
+        entityType === 'animal' ||
+        entityType === 'passive' ||
+        entityType === 'water_creature'
+      ) {
+        kind = 'passive';
+        name = entity.displayName || entity.name || 'Mob';
+      }
+
+      if (!kind) continue;
+
+      entities.push({
+        id: String(entity.id),
+        name,
+        kind,
+        x: Number(entity.position.x.toFixed(1)),
+        y: Number(entity.position.y.toFixed(1)),
+        z: Number(entity.position.z.toFixed(1)),
+        dx: Number(dx.toFixed(1)),
+        dz: Number(dz.toFixed(1)),
+        distance: Number(distance.toFixed(1)),
+        whitelisted: kind === 'player' && trustedSet.has(name.toLowerCase()),
+      });
+    }
+
+    entities.sort((a, b) => a.distance - b.distance);
+
+    return {
+      supported: true,
+      updatedAt: new Date().toISOString(),
+      yaw: Number((this.bot.entity.yaw ?? 0).toFixed(3)),
+      position: this.getCurrentPosition(),
+      entities: entities.slice(0, 32),
+    };
+  }
+
+  public getInventorySnapshot(): InventorySnapshot | null {
+    if (!this.bot || !this.spawned || !this.bot.inventory) return null;
+
+    const toSlotItem = (raw: (typeof this.bot.inventory.slots)[number]): InventorySlotItem | null => {
+      if (!raw) return null;
+      let durabilityPct: number | null = null;
+      const withDurability = raw as unknown as {
+        maxDurability?: number;
+        durabilityUsed?: number;
+      };
+      if (
+        typeof withDurability.maxDurability === 'number' &&
+        withDurability.maxDurability > 0 &&
+        typeof withDurability.durabilityUsed === 'number'
+      ) {
+        durabilityPct = Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              ((withDurability.maxDurability - withDurability.durabilityUsed) /
+                withDurability.maxDurability) *
+                100
+            )
+          )
+        );
+      }
+      return {
+        slot: raw.slot,
+        name: raw.name,
+        displayName: raw.displayName || raw.name,
+        count: raw.count,
+        durabilityPct,
+      };
+    };
+
+    const slots = this.bot.inventory.slots;
+    const items: InventorySlotItem[] = [];
+    for (let i = 9; i <= 44; i++) {
+      const converted = toSlotItem(slots[i]);
+      if (converted) items.push(converted);
+    }
+
+    return {
+      supported: true,
+      updatedAt: new Date().toISOString(),
+      armor: {
+        head: toSlotItem(slots[5]),
+        chest: toSlotItem(slots[6]),
+        legs: toSlotItem(slots[7]),
+        feet: toSlotItem(slots[8]),
+        offhand: toSlotItem(slots[45]),
+      },
+      items,
+    };
+  }
+
+  public async equipBestGear(options: { autoArmor: boolean; autoTotem: boolean }): Promise<string[]> {
+    if (!this.bot || !this.spawned) {
+      throw new Error('Bot must be online to equip gear.');
+    }
+    const equipped: string[] = [];
+    const bagItems = this.bot.inventory.items();
+
+    if (options.autoArmor) {
+      for (const armorSlot of ARMOR_SLOTS) {
+        const current = this.bot.inventory.slots[armorSlot.slotIndex];
+        const currentRank = current ? getArmorTierRank(current.name) : 0;
+
+        let bestCandidate = null as (typeof bagItems)[number] | null;
+        let bestRank = currentRank;
+
+        for (const item of bagItems) {
+          const lower = item.name.toLowerCase();
+          if (!armorSlot.suffixes.some((s) => lower.endsWith(s))) continue;
+          const rank = getArmorTierRank(lower);
+          if (rank > bestRank) {
+            bestRank = rank;
+            bestCandidate = item;
+          }
+        }
+
+        if (bestCandidate) {
+          await this.bot.equip(bestCandidate, armorSlot.dest);
+          equipped.push(bestCandidate.name);
+        }
+      }
+    }
+
+    if (options.autoTotem) {
+      const offhand = this.bot.inventory.slots[45];
+      if (offhand?.name.toLowerCase() !== 'totem_of_undying') {
+        const totem = bagItems.find((item) => item.name.toLowerCase() === 'totem_of_undying');
+        if (totem) {
+          await this.bot.equip(totem, 'off-hand');
+          equipped.push('totem_of_undying');
+        }
+      }
+    }
+
+    return equipped;
+  }
+
+  public async dropJunkItems(junkNames: string[]): Promise<number> {
+    if (!this.bot || !this.spawned) {
+      throw new Error('Bot must be online to drop items.');
+    }
+    const junkSet = new Set(junkNames.map((n) => n.trim().toLowerCase()).filter(Boolean));
+    if (junkSet.size === 0) return 0;
+
+    let droppedCount = 0;
+    const bagItems = this.bot.inventory.items();
+    for (const item of bagItems) {
+      if (junkSet.has(item.name.toLowerCase())) {
+        await this.bot.tossStack(item);
+        droppedCount += item.count;
+      }
+    }
+    return droppedCount;
+  }
+
+  public async dropSlot(slot: number): Promise<string | null> {
+    if (!this.bot || !this.spawned) {
+      throw new Error('Bot must be online to drop items.');
+    }
+    const item = this.bot.inventory.slots[slot];
+    if (!item) return null;
+    await this.bot.tossStack(item);
+    return item.name;
+  }
+
+  public isInsideAnchorRadius(anchor: HomeAnchorPoint, maxDriftBlocks: number): boolean {
+    if (!this.bot || !this.spawned || !this.bot.entity?.position) return true;
+    const p = this.bot.entity.position;
+    const dist = Math.hypot(p.x - anchor.x, p.y - anchor.y, p.z - anchor.z);
+    return dist <= maxDriftBlocks;
+  }
+
+  public async gotoCoordinates(x: number, y: number, z: number, label?: string): Promise<void> {
+    if (!this.bot || !this.spawned || !this.bot.pathfinder) {
+      throw new Error('Java pathfinder is not ready yet.');
+    }
+    this.navigationState = {
+      mode: label ? 'returning_home' : 'goto',
+      targetLabel: label ?? `(${x}, ${y}, ${z})`,
+    };
+    const goal = new goals.GoalNear(x, y, z, 1);
+    try {
+      await this.bot.pathfinder.goto(goal);
+    } finally {
+      this.navigationState = { mode: 'idle', targetLabel: null };
+    }
+  }
+
+  public async followPlayer(username: string): Promise<void> {
+    if (!this.bot || !this.spawned || !this.bot.pathfinder) {
+      throw new Error('Java pathfinder is not ready yet.');
+    }
+    const targetPlayer = Object.values(this.bot.players).find(
+      (p) => p.username.toLowerCase() === username.trim().toLowerCase()
+    );
+    if (!targetPlayer?.entity) {
+      throw new Error(`Player "${username}" is not visible nearby.`);
+    }
+    this.navigationState = {
+      mode: 'follow',
+      targetLabel: targetPlayer.username,
+    };
+    this.bot.pathfinder.setGoal(new goals.GoalFollow(targetPlayer.entity, 2), true);
+  }
+
+  public stopNavigation(): void {
+    this.navigationState = { mode: 'idle', targetLabel: null };
+    try {
+      this.bot?.pathfinder?.stop();
+      this.bot?.pathfinder?.setGoal(null);
+    } catch {
+      // ignore
+    }
   }
 
   private formatPos(bot: Bot): string {

@@ -53,6 +53,23 @@ export class RealtimeWsServer {
       }
     });
 
+    botManager.on(
+      'bot:telemetry',
+      (payload: {
+        botId: string;
+        playerPosition: { x: number; y: number; z: number } | null;
+        health: number | null;
+        food: number | null;
+        radar: import('../../src/shared/types.ts').RadarSnapshot | null;
+        inventory: import('../../src/shared/types.ts').InventorySnapshot | null;
+        navigation: import('../../src/shared/types.ts').NavigationState;
+      }) => {
+        for (const client of this.clients) {
+          this.send(client.ws, { type: 'bot:telemetry', ...payload });
+        }
+      }
+    );
+
     botManager.on('bot:log', (entry: ConsoleLogEntry) => {
       for (const client of this.clients) {
         if (client.subscribedBotId === null || client.subscribedBotId === entry.botId) {

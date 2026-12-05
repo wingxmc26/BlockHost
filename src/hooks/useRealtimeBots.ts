@@ -87,6 +87,27 @@ export function useRealtimeBots(selectedConsoleBotId: string | null) {
               });
               break;
             }
+            case 'bot:telemetry': {
+              setBots((prev) =>
+                prev.map((b) =>
+                  b.config.id === msg.botId
+                    ? {
+                        ...b,
+                        runtime: {
+                          ...b.runtime,
+                          playerPosition: msg.playerPosition,
+                          health: msg.health,
+                          food: msg.food,
+                          radar: msg.radar,
+                          inventory: msg.inventory,
+                          navigation: msg.navigation,
+                        },
+                      }
+                    : b
+                )
+              );
+              break;
+            }
             case 'bot:deleted': {
               setBots((prev) => prev.filter((b) => b.config.id !== msg.botId));
               setLogsByBot((prev) => {

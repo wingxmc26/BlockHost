@@ -6,7 +6,10 @@ import {
   botCommandSchema,
   chatMessageSchema,
   createBotSchema,
+  discordWebhookMutationSchema,
   inGameAuthActionSchema,
+  inventoryActionSchema,
+  navigationActionSchema,
   serverPingSchema,
   updateBotSchema,
 } from '../middleware/security.ts';
@@ -139,6 +142,61 @@ botRouter.post('/:id/in-game-auth', botActionRateLimiter, async (req, res) => {
   }
   try {
     const bot = await botManager.handleInGameAuthAction(String(req.params.id), parsed.data);
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/discord-webhook', botActionRateLimiter, async (req, res) => {
+  const parsed = discordWebhookMutationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid webhook payload.' });
+    return;
+  }
+  try {
+    const bot = await botManager.handleDiscordWebhookAction(String(req.params.id), parsed.data);
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/discord-webhook/test', botActionRateLimiter, async (req, res) => {
+  try {
+    const overrideUrl =
+      typeof req.body?.webhookUrl === 'string' && req.body.webhookUrl.trim()
+        ? req.body.webhookUrl.trim()
+        : undefined;
+    await botManager.testBotDiscordWebhook(String(req.params.id), overrideUrl);
+    res.json({ ok: true });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/navigate', botActionRateLimiter, async (req, res) => {
+  const parsed = navigationActionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid navigation request.' });
+    return;
+  }
+  try {
+    const bot = await botManager.navigateBot(String(req.params.id), parsed.data);
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/inventory', botActionRateLimiter, async (req, res) => {
+  const parsed = inventoryActionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid inventory action.' });
+    return;
+  }
+  try {
+    const bot = await botManager.inventoryAction(String(req.params.id), parsed.data);
     res.json({ bot });
   } catch (err) {
     handleBotError(res, err);

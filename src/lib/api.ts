@@ -61,6 +61,10 @@ class ApiClient {
     inGameAuth?: BotConfig['inGameAuth'];
     automation?: BotConfig['automation'];
     safety?: BotConfig['safety'];
+    chatAutomation?: BotConfig['chatAutomation'];
+    proximityGuard?: BotConfig['proximityGuard'];
+    gearNav?: BotConfig['gearNav'];
+    alerts?: BotConfig['alerts'];
   }): Promise<{ bot: BotView }> {
     return this.request('/api/bots', {
       method: 'POST',
@@ -89,6 +93,10 @@ class ApiClient {
         | 'inGameAuth'
         | 'automation'
         | 'safety'
+        | 'chatAutomation'
+        | 'proximityGuard'
+        | 'gearNav'
+        | 'alerts'
       >
     >
   ): Promise<{ bot: BotView }> {
@@ -170,6 +178,71 @@ class ApiClient {
     return this.request(`/api/bots/${encodeURIComponent(botId)}/in-game-auth`, {
       method: 'POST',
       body: JSON.stringify({ mode: 'respond', ...payload }),
+    });
+  }
+
+  public saveGlobalDiscordWebhook(webhookUrl: string): Promise<UserPreferences> {
+    return this.request('/api/preferences/discord-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'save', webhookUrl }),
+    });
+  }
+
+  public clearGlobalDiscordWebhook(): Promise<UserPreferences> {
+    return this.request('/api/preferences/discord-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'clear' }),
+    });
+  }
+
+  public testGlobalDiscordWebhook(webhookUrl?: string): Promise<{ ok: boolean }> {
+    return this.request('/api/preferences/discord-webhook/test', {
+      method: 'POST',
+      body: JSON.stringify(webhookUrl ? { webhookUrl } : {}),
+    });
+  }
+
+  public saveBotDiscordWebhook(botId: string, webhookUrl: string): Promise<{ bot: BotView }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/discord-webhook`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'save', webhookUrl }),
+    });
+  }
+
+  public clearBotDiscordWebhook(botId: string): Promise<{ bot: BotView }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/discord-webhook`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'clear' }),
+    });
+  }
+
+  public testBotDiscordWebhook(botId: string, webhookUrl?: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/discord-webhook/test`, {
+      method: 'POST',
+      body: JSON.stringify(webhookUrl ? { webhookUrl } : {}),
+    });
+  }
+
+  public navigateBot(
+    botId: string,
+    payload:
+      | { action: 'goto'; x: number; y: number; z: number }
+      | { action: 'follow'; username: string }
+      | { action: 'sethome' | 'home' | 'stop' }
+  ): Promise<{ bot: BotView }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/navigate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public inventoryAction(
+    botId: string,
+    payload: { action: 'equip_best' | 'drop_junk' } | { action: 'drop_slot'; slot: number }
+  ): Promise<{ bot: BotView }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/inventory`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 
