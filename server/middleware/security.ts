@@ -1,0 +1,251 @@
+import net from 'node:net';
+import type { Request } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { z } from 'zod';
+
+function parseForwardedFor(headerValue: string | string[] | undefined): string | null {
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (!raw) return null;
+  const match = raw.match(/for=(?:"([^"]+)"|([^;,\s]+))/i);
+  const candidate = (match?.[1] || match?.[2] || '').trim();
+  if (!candidate || candidate.toLowerCase() === 'unknown' || candidate.startsWith('_')) {
+    return null;
+  }
+  if (candidate.startsWith('[')) {
+    const endBracket = candidate.indexOf(']');
+    if (endBracket > 1) {
+      const inner = candidate.slice(1, endBracket);
+      if (net.isIP(inner)) return inner;
+    }
+    return null;
+  }
+  if (net.isIP(candidate)) return candidate;
+  const colonIdx = candidate.lastIndexOf(':');
+  if (colonIdx > 0) {
+    const host = candidate.slice(0, colonIdx);
+    if (net.isIP(host) === 4) return host;
+  }
+  return null;
+}
+
+function getRateLimitKey(req: Request): string {
+  const socketIp = req.socket?.remoteAddress;
+  const resolvedIp =
+    req.ip && req.ip !== socketIp
+      ? req.ip
+      : parseForwardedFor(req.headers.forwarded) || req.ip || socketIp || 'unknown';
+  return net.isIP(resolvedIp) ? ipKeyGenerator(resolvedIp, 56) : resolvedIp;
+}
+
+export const botActionRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 90,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: getRateLimitKey,
+  message: { error: 'Rate limit exceeded for bot actions. Please slow down.' },
+});
+
+export const apiRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: getRateLimitKey,
+  message: { error: 'Too many requests.' },
+});
+
+const hostnameRegex = /^[a-zA-Z0-9._:-]{1,253}$/;
+const mcUsernameRegex = /^[a-zA-Z0-9_ ]{2,20}$/;
+const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const intervalActivitySchema = z
+  .object({
+    enabled: z.boolean(),
+    minIntervalMs: z.number().int().min(2000).max(600000),
+    maxIntervalMs: z.number().int().min(2000).max(600000),
+  })
+  .refine((v) => v.maxIntervalMs >= v.minIntervalMs, {
+    message: 'maxIntervalMs must be greater than or equal to minIntervalMs',
+  });
+
+export const afkConfigSchema = z.object({
+  enabled: z.boolean(),
+  randomWalk: z
+    .object({
+      enabled: z.boolean(),
+      minIntervalMs: z.number().int().min(3000).max(600000),
+      maxIntervalMs: z.number().int().min(3000).max(600000),
+      walkDurationMs: z.number().int().min(300).max(10000),
+    })
+    .refine((v) => v.maxIntervalMs >= v.minIntervalMs, {
+      message: 'randomWalk maxIntervalMs must be >= minIntervalMs',
+    }),
+  jump: intervalActivitySchema,
+  sneak: z
+    .object({
+      enabled: z.boolean(),
+      minIntervalMs: z.number().int().min(2000).max(600000),
+      maxIntervalMs: z.number().int().min(2000).max(600000),
+      durationMs: z.number().int().min(300).max(15000),
+    })
+    .refine((v) => v.maxIntervalMs >= v.minIntervalMs, {
+      message: 'sneak maxIntervalMs must be >= minIntervalMs',
+    }),
+  lookAround: intervalActivitySchema,
+  breakBlock: z
+    .object({
+      enabled: z.boolean(),
+      minIntervalMs: z.number().int().min(5000).max(600000),
+      maxIntervalMs: z.number().int().min(5000).max(600000),
+      allowedBlocks: z.array(z.string().trim().min(1).max(64)).max(30),
+    })
+    .refine((v) => v.maxIntervalMs >= v.minIntervalMs, {
+      message: 'breakBlock maxIntervalMs must be >= minIntervalMs',
+    }),
+});
+
+export const reconnectConfigSchema = z.object({
+  enabled: z.boolean(),
+  delayMs: z.number().int().min(2000).max(300000),
+  maxAttempts: z.number().int().min(0).max(100),
+  backoffMultiplier: z.number().min(1).max(4),
+});
+
+export const scheduleConfigSchema = z.object({
+  enabled: z.boolean(),
+  mode: z.enum(['daily_window', 'once']),
+  timezone: z.string().trim().min(1).max(64).refine(isValidTimeZone, {
+    message: 'Invalid IANA timezone identifier',
+  }),
+  startTime: z.string().regex(hhmmRegex, 'startTime must be HH:MM (24-hour)'),
+  stopTime: z.string().regex(hhmmRegex, 'stopTime must be HH:MM (24-hour)').nullable(),
+  daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  runAt: z.string().datetime({ offset: true }).or(z.string().min(10)).nullable(),
+  stopAt: z.string().datetime({ offset: true }).or(z.string().min(10)).nullable(),
+});
+
+export const autoCycleConfigSchema = z.object({
+  joinDelayMs: z.number().int().min(0).max(300000),
+  leaveDelayMs: z.number().int().min(0).max(60000),
+  autoLeaveEnabled: z.boolean(),
+  stayOnlineMs: z.number().int().min(10000).max(86400000),
+  autoRejoinAfterLeave: z.boolean(),
+  rejoinDelayMs: z.number().int().min(2000).max(3600000),
+});
+
+export const inGameAuthConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    autoDetectPrompt: z.boolean(),
+    autoSubmitWhenSaved: z.boolean(),
+    commandFormat: z.enum(['double_register', 'single_register', 'short_cmd']),
+    holdAfkUntilAuth: z.boolean(),
+    joinGraceMs: z.number().int().min(1000).max(30000),
+    responseDelayMinMs: z.number().int().min(300).max(15000),
+    responseDelayMaxMs: z.number().int().min(300).max(20000),
+    naturalLookAfterAuth: z.boolean(),
+    hasPassword: z.boolean().optional(),
+  })
+  .refine((v) => v.responseDelayMaxMs >= v.responseDelayMinMs, {
+    message: 'responseDelayMaxMs must be >= responseDelayMinMs',
+  });
+
+export const inGameAuthActionSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('save_password'),
+    password: z
+      .string()
+      .min(3, 'In-game password must be at least 3 characters')
+      .max(64)
+      .refine((v) => !/[\r\n]/.test(v), 'Password cannot contain line breaks'),
+  }),
+  z.object({
+    mode: z.literal('clear_password'),
+  }),
+  z.object({
+    mode: z.literal('respond'),
+    action: z.enum(['login', 'register']),
+    password: z
+      .string()
+      .min(3, 'In-game password must be at least 3 characters')
+      .max(64)
+      .refine((v) => !/[\r\n]/.test(v), 'Password cannot contain line breaks'),
+    savePassword: z.boolean().default(false),
+    commandFormat: z.enum(['double_register', 'single_register', 'short_cmd']).optional(),
+  }),
+]);
+
+export const automationConfigSchema = z
+  .object({
+    joinCommands: z.array(z.string().trim().min(1).max(200)).max(15),
+    joinCommandsDelayMs: z.number().int().min(500).max(60000),
+    joinCommandSpacingMs: z.number().int().min(500).max(30000),
+    autoChatEnabled: z.boolean(),
+    autoChatMessages: z.array(z.string().trim().min(1).max(200)).max(20),
+    autoChatIntervalMinMs: z.number().int().min(5000).max(3600000),
+    autoChatIntervalMaxMs: z.number().int().min(5000).max(3600000),
+  })
+  .refine((v) => v.autoChatIntervalMaxMs >= v.autoChatIntervalMinMs, {
+    message: 'autoChatIntervalMaxMs must be >= autoChatIntervalMinMs',
+  });
+
+export const safetyConfigSchema = z.object({
+  autoRespawn: z.boolean(),
+  autoEat: z.boolean(),
+  lowHealthDisconnect: z.boolean(),
+  lowHealthThreshold: z.number().int().min(1).max(19),
+});
+
+export const serverPingSchema = z.object({
+  edition: z.enum(['java', 'bedrock']),
+  serverIp: z.string().trim().regex(hostnameRegex, 'Invalid server IP or hostname'),
+  serverPort: z.number().int().min(1).max(65535),
+  mcVersion: z.string().trim().min(1).max(32).optional().default('auto'),
+});
+
+export const createBotSchema = z.object({
+  name: z.string().trim().min(1).max(48),
+  edition: z.enum(['java', 'bedrock']),
+  connectionMode: z.enum(['java_direct', 'geyser_bedrock', 'bedrock_native']),
+  serverIp: z.string().trim().regex(hostnameRegex, 'Invalid server IP or hostname'),
+  serverPort: z.number().int().min(1).max(65535),
+  username: z.string().trim().regex(mcUsernameRegex, 'Username must be 2–20 valid characters'),
+  mcVersion: z.string().trim().min(1).max(32),
+  authMode: z.enum(['offline', 'microsoft']),
+  notes: z.string().max(400).optional().default(''),
+  afk: afkConfigSchema.optional(),
+  reconnect: reconnectConfigSchema.optional(),
+  schedule: scheduleConfigSchema.optional(),
+  autoCycle: autoCycleConfigSchema.optional(),
+  inGameAuth: inGameAuthConfigSchema.optional(),
+  automation: automationConfigSchema.optional(),
+  safety: safetyConfigSchema.optional(),
+});
+
+export const updateBotSchema = createBotSchema.partial();
+
+export const chatMessageSchema = z.object({
+  message: z.string().trim().min(1).max(256),
+});
+
+export const botCommandSchema = z.object({
+  command: z.string().trim().min(1).max(256),
+});
+
+export const preferencesSchema = z.object({
+  defaultReconnectEnabled: z.boolean(),
+  defaultReconnectDelayMs: z.number().int().min(2000).max(300000),
+  defaultMaxReconnectAttempts: z.number().int().min(0).max(100),
+  consoleAutoScroll: z.boolean(),
+  consoleTimestamps: z.boolean(),
+});

@@ -1,0 +1,220 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { env } from '../config/env.ts';
+import {
+  DEFAULT_AFK_CONFIG,
+  DEFAULT_AUTO_CYCLE_CONFIG,
+  DEFAULT_AUTOMATION_CONFIG,
+  DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_RECONNECT_CONFIG,
+  DEFAULT_SAFETY_CONFIG,
+  DEFAULT_SCHEDULE_CONFIG,
+  type BotConfig,
+  type UserPreferences,
+} from '../../src/shared/types.ts';
+
+export interface StoredData {
+  bots: BotConfig[];
+  preferences: UserPreferences;
+  inGameSecrets: Record<string, string>;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  defaultReconnectEnabled: true,
+  defaultReconnectDelayMs: 8000,
+  defaultMaxReconnectAttempts: 5,
+  consoleAutoScroll: true,
+  consoleTimestamps: true,
+};
+
+class PersistentStore {
+  private readonly dbPath: string;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private state: StoredData = {
+    bots: [],
+    preferences: { ...DEFAULT_USER_PREFERENCES },
+    inGameSecrets: {},
+  };
+
+  constructor() {
+    this.dbPath = path.join(env.dataDir, 'craftrelay-store.json');
+  }
+
+  public init(): void {
+    fs.mkdirSync(env.dataDir, { recursive: true });
+    fs.mkdirSync(env.authCacheDir, { recursive: true });
+
+    if (fs.existsSync(this.dbPath)) {
+      try {
+        const raw = fs.readFileSync(this.dbPath, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<StoredData> & {
+          preferences?: UserPreferences | Record<string, UserPreferences>;
+        };
+        const rawPrefs = parsed.preferences;
+        let resolvedPrefs: UserPreferences = { ...DEFAULT_USER_PREFERENCES };
+        if (rawPrefs && typeof rawPrefs === 'object') {
+          if ('defaultReconnectEnabled' in rawPrefs) {
+            resolvedPrefs = { ...DEFAULT_USER_PREFERENCES, ...(rawPrefs as UserPreferences) };
+          } else {
+            const firstEntry = Object.values(rawPrefs as Record<string, UserPreferences>)[0];
+            if (firstEntry && typeof firstEntry === 'object') {
+              resolvedPrefs = { ...DEFAULT_USER_PREFERENCES, ...firstEntry };
+            }
+          }
+        }
+        const rawSecrets =
+          parsed.inGameSecrets && typeof parsed.inGameSecrets === 'object'
+            ? (parsed.inGameSecrets as Record<string, string>)
+            : {};
+
+        const normalizedBots: BotConfig[] = Array.isArray(parsed.bots)
+          ? parsed.bots.map((b) => ({
+              ...b,
+              afk: b.afk ?? structuredClone(DEFAULT_AFK_CONFIG),
+              reconnect: b.reconnect ?? structuredClone(DEFAULT_RECONNECT_CONFIG),
+              schedule: b.schedule ?? structuredClone(DEFAULT_SCHEDULE_CONFIG),
+              autoCycle: b.autoCycle ?? structuredClone(DEFAULT_AUTO_CYCLE_CONFIG),
+              inGameAuth: {
+                ...(structuredClone(DEFAULT_IN_GAME_AUTH_CONFIG)),
+                ...(b.inGameAuth ?? {}),
+                hasPassword: Boolean(rawSecrets[b.id]),
+              },
+              automation: {
+                ...(structuredClone(DEFAULT_AUTOMATION_CONFIG)),
+                ...(b.automation ?? {}),
+              },
+              safety: {
+                ...(structuredClone(DEFAULT_SAFETY_CONFIG)),
+                ...(b.safety ?? {}),
+              },
+            }))
+          : [];
+
+        this.state = {
+          bots: normalizedBots,
+          preferences: resolvedPrefs,
+          inGameSecrets: { ...rawSecrets },
+        };
+      } catch (err) {
+        console.error('[Store] Failed to parse existing store file; starting fresh backup.', err);
+        const backupPath = `${this.dbPath}.corrupt.${Date.now()}`;
+        try {
+          fs.copyFileSync(this.dbPath, backupPath);
+        } catch {
+          // ignore backup failure
+        }
+      }
+    } else {
+      this.flushSync();
+    }
+  }
+
+  private flushSync(): void {
+    const tmpPath = `${this.dbPath}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+    fs.renameSync(tmpPath, this.dbPath);
+  }
+
+  private scheduleFlush(): Promise<void> {
+    this.writeQueue = this.writeQueue.then(async () => {
+      const tmpPath = `${this.dbPath}.tmp.${process.pid}.${Date.now()}`;
+      await fsp.writeFile(tmpPath, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+      await fsp.rename(tmpPath, this.dbPath);
+    });
+    return this.writeQueue;
+  }
+
+  public getBots(): BotConfig[] {
+    return this.state.bots;
+  }
+
+  public getBotById(id: string): BotConfig | undefined {
+    return this.state.bots.find((b) => b.id === id);
+  }
+
+  public async saveBot(bot: BotConfig): Promise<void> {
+    const idx = this.state.bots.findIndex((b) => b.id === bot.id);
+    if (idx >= 0) {
+      this.state.bots[idx] = bot;
+    } else {
+      this.state.bots.push(bot);
+    }
+    await this.scheduleFlush();
+  }
+
+  public async deleteBot(botId: string): Promise<boolean> {
+    const before = this.state.bots.length;
+    this.state.bots = this.state.bots.filter((b) => b.id !== botId);
+    delete this.state.inGameSecrets[botId];
+    if (this.state.bots.length !== before) {
+      await this.scheduleFlush();
+      return true;
+    }
+    return false;
+  }
+
+  public getInGamePassword(botId: string): string | null {
+    const pw = this.state.inGameSecrets[botId];
+    return typeof pw === 'string' && pw.length > 0 ? pw : null;
+  }
+
+  public hasInGamePassword(botId: string): boolean {
+    return this.getInGamePassword(botId) !== null;
+  }
+
+  public async setInGamePassword(botId: string, password: string): Promise<void> {
+    this.state.inGameSecrets[botId] = password;
+    await this.scheduleFlush();
+  }
+
+  public async clearInGamePassword(botId: string): Promise<void> {
+    if (botId in this.state.inGameSecrets) {
+      delete this.state.inGameSecrets[botId];
+      await this.scheduleFlush();
+    }
+  }
+
+  public getPreferences(): UserPreferences {
+    return this.state.preferences ?? { ...DEFAULT_USER_PREFERENCES };
+  }
+
+  public async setPreferences(prefs: UserPreferences): Promise<void> {
+    this.state.preferences = prefs;
+    await this.scheduleFlush();
+  }
+
+  public getBotAuthCacheDir(profilesKey: string): string {
+    const safeKey = profilesKey.replace(/[^a-zA-Z0-9_-]/g, '');
+    const resolved = path.resolve(env.authCacheDir, safeKey);
+    if (!resolved.startsWith(env.authCacheDir + path.sep)) {
+      throw new Error('Invalid auth cache path');
+    }
+    fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+    return resolved;
+  }
+
+  public hasBotAuthCache(profilesKey: string): boolean {
+    try {
+      const dir = this.getBotAuthCacheDir(profilesKey);
+      const files = fs.readdirSync(dir);
+      return files.some((f) => f.endsWith('.json'));
+    } catch {
+      return false;
+    }
+  }
+
+  public clearBotAuthCache(profilesKey: string): void {
+    try {
+      const safeKey = profilesKey.replace(/[^a-zA-Z0-9_-]/g, '');
+      const resolved = path.resolve(env.authCacheDir, safeKey);
+      if (resolved.startsWith(env.authCacheDir + path.sep) && fs.existsSync(resolved)) {
+        fs.rmSync(resolved, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+export const store = new PersistentStore();

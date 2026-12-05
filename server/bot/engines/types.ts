@@ -1,0 +1,37 @@
+import type {
+  BotStatus,
+  LogLevel,
+  MsAuthPrompt,
+  SupportedAfkFeatures,
+} from '../../../src/shared/types.ts';
+
+export interface EngineCallbacks {
+  onLog: (level: LogLevel, message: string, sender?: string) => void;
+  onStatusChange: (status: BotStatus, detail?: string) => void;
+  onMsAuthPrompt: (prompt: MsAuthPrompt | null) => void;
+  onTelemetry: (data: {
+    position?: { x: number; y: number; z: number } | null;
+    health?: number | null;
+    food?: number | null;
+  }) => void;
+  onServerPromptText?: (text: string) => void;
+  onDisconnected: (reason: string, isError: boolean) => void;
+}
+
+export type WalkDirection = 'forward' | 'back' | 'left' | 'right';
+
+export interface BotEngineAdapter {
+  connect(): void;
+  disconnect(reason?: string): void;
+  isSpawned(): boolean;
+  sendChat(message: string): void;
+  performWalk(direction: WalkDirection, durationMs: number): Promise<void>;
+  performJump(): Promise<void>;
+  performSneak(durationMs: number): Promise<void>;
+  performLook(yawDelta: number, pitchDelta: number): Promise<void>;
+  performBreakBlock(allowedBlocks: string[]): Promise<string | null>;
+  performAutoEat?: () => Promise<string | null>;
+  respawn(): void;
+  getPlayerNames(): string[];
+  getSupportedAfkFeatures(): SupportedAfkFeatures;
+}

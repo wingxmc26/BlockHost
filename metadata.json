@@ -1,0 +1,6 @@
+{
+  "name": "CraftRelay — Minecraft Bot Hosting",
+  "description": "Manage, configure, and run persistent Minecraft Java and Bedrock Edition bots with smart AFK controls and live console telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

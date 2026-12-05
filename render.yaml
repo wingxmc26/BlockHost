@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: craftrelay
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: NODE_ENV=production npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: craftrelay-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: DATA_DIR
+        value: /data
+      - key: MAX_GLOBAL_BOTS
+        value: "25"
