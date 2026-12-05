@@ -1,5 +1,6 @@
 import bedrock from 'bedrock-protocol';
 import mcp from 'minecraft-protocol';
+import { formatEngineError } from './engines/types.ts';
 import { stripFormattingCodes } from './inGameAuthHelper.ts';
 import type { BotEdition, ServerPingResult } from '../../src/shared/types.ts';
 
@@ -91,7 +92,7 @@ export async function pingMinecraftServer(input: {
       motd: null,
       playersOnline: null,
       playersMax: null,
-      error: err instanceof Error ? err.message : String(err),
+      error: formatEngineError(err),
     };
   }
 }

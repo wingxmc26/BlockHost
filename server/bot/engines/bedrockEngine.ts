@@ -7,7 +7,7 @@ import type {
   RadarSnapshot,
   SupportedAfkFeatures,
 } from '../../../src/shared/types.ts';
-import type { BotEngineAdapter, EngineCallbacks, WalkDirection } from './types.ts';
+import { formatEngineError, type BotEngineAdapter, type EngineCallbacks, type WalkDirection } from './types.ts';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -251,7 +251,7 @@ export class BedrockBotEngine implements BotEngineAdapter {
 
       client.on('error', (err: Error) => {
         if (this.disposed) return;
-        const msg = err?.message || String(err);
+        const msg = formatEngineError(err);
         this.callbacks.onLog('error', `Bedrock engine error: ${msg}`);
         if (!this.spawned) {
           this.cleanupClient();
@@ -267,7 +267,7 @@ export class BedrockBotEngine implements BotEngineAdapter {
         this.notifyDisconnected('Connection closed', !wasSpawned);
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatEngineError(err);
       this.callbacks.onLog('error', `Failed to initialize Bedrock client: ${msg}`);
       this.cleanupClient();
       this.notifyDisconnected(msg, true);

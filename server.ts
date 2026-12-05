@@ -1,4 +1,6 @@
+import dns from 'node:dns';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
@@ -9,6 +11,13 @@ import { apiRateLimiter } from './server/middleware/security.ts';
 import { settingsRouter } from './server/routes/settingsRoutes.ts';
 import { botRouter } from './server/routes/botRoutes.ts';
 import { realtimeWs } from './server/ws/wsServer.ts';
+
+// Prefer IPv4 first and raise Happy Eyeballs socket attempt timeout (default 250ms)
+// so dual-stack Minecraft hosts do not throw AggregateError on cloud runtimes without IPv6 routing.
+dns.setDefaultResultOrder('ipv4first');
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
+  net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
+}
 
 async function bootstrap(): Promise<void> {
   store.init();

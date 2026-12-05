@@ -55,3 +55,29 @@ export interface BotEngineAdapter {
   dropSlot?: (slot: number) => Promise<string | null>;
   isInsideAnchorRadius?: (anchor: HomeAnchorPoint, maxDriftBlocks: number) => boolean;
 }
+
+export function formatEngineError(err: unknown): string {
+  if (!err) return 'Unknown error';
+  if (typeof err === 'object' && 'errors' in err && Array.isArray((err as AggregateError).errors)) {
+    const inner = (err as AggregateError).errors
+      .map((item) => formatEngineError(item))
+      .filter(Boolean);
+    const unique = Array.from(new Set(inner));
+    const baseMsg = err instanceof Error && err.message ? `${err.message}: ` : '';
+    if (unique.length > 0) {
+      return `${baseMsg}${unique.join('; ')}`;
+    }
+  }
+  if (err instanceof Error) {
+    const e = err as Error & { code?: string; address?: string; port?: number };
+    const msg = e.message?.trim() || e.name || 'Error';
+    const parts: string[] = [];
+    if (e.code && !msg.includes(e.code)) parts.push(e.code);
+    parts.push(msg);
+    if (e.address && !msg.includes(e.address)) {
+      parts.push(e.port ? `(${e.address}:${e.port})` : `(${e.address})`);
+    }
+    return parts.join(' ').trim();
+  }
+  return String(err);
+}

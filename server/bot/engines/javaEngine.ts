@@ -11,7 +11,7 @@ import type {
   RadarSnapshot,
   SupportedAfkFeatures,
 } from '../../../src/shared/types.ts';
-import type { BotEngineAdapter, EngineCallbacks, WalkDirection } from './types.ts';
+import { formatEngineError, type BotEngineAdapter, type EngineCallbacks, type WalkDirection } from './types.ts';
 
 const { pathfinder, Movements, goals } = pathfinderPkg;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -286,7 +286,7 @@ export class JavaBotEngine implements BotEngineAdapter {
 
       bot.on('error', (err) => {
         if (this.disposed) return;
-        const msg = err?.message || String(err);
+        const msg = formatEngineError(err);
         this.callbacks.onLog('error', `Java engine error: ${msg}`);
         if (!this.spawned) {
           this.cleanupBot();
@@ -302,7 +302,7 @@ export class JavaBotEngine implements BotEngineAdapter {
         this.notifyDisconnected(reason || 'Disconnected', !wasSpawned && reason === 'error');
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatEngineError(err);
       this.callbacks.onLog('error', `Failed to initialize Java bot: ${msg}`);
       this.cleanupBot();
       this.notifyDisconnected(msg, true);
