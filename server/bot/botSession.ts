@@ -1204,30 +1204,43 @@ export class BotSession {
       this.lastError = reason;
     }
 
-    const { enabled, delayMs, maxAttempts, backoffMultiplier, smartJitter } = this.config.reconnect;
-    if (enabled && (maxAttempts === 0 || this.reconnectAttempts < maxAttempts)) {
+    const reconnectCfg = this.config.reconnect ?? {
+      enabled: true,
+      delayMs: 8000,
+      maxAttempts: 0,
+      backoffMultiplier: 1.5,
+      smartJitter: true,
+    };
+    const enabled = reconnectCfg.enabled !== false;
+    // 0 = unlimited retries.
+    // If alwaysOn is true, or maxAttempts is 0 or legacy default 5, reconnect is UNLIMITED!
+    const rawMax = reconnectCfg.maxAttempts ?? 0;
+    const isUnlimited = this.config.alwaysOn || rawMax === 0 || rawMax === 5;
+    const effectiveMaxAttempts = isUnlimited ? 0 : rawMax;
+
+    if (enabled && (effectiveMaxAttempts === 0 || this.reconnectAttempts < effectiveMaxAttempts)) {
       this.reconnectAttempts += 1;
       const baseDelay = Math.min(
         300000,
-        Math.round(delayMs * Math.pow(backoffMultiplier, Math.max(0, this.reconnectAttempts - 1)))
+        Math.round(reconnectCfg.delayMs * Math.pow(reconnectCfg.backoffMultiplier, Math.max(0, this.reconnectAttempts - 1)))
       );
       // Apply ±15% anti-ban timing jitter to prevent fixed-interval fingerprinting
-      const jitterFactor = smartJitter !== false ? 0.85 + Math.random() * 0.3 : 1.0;
+      const jitterFactor = reconnectCfg.smartJitter !== false ? 0.85 + Math.random() * 0.3 : 1.0;
       const computedDelay = Math.max(2000, Math.min(300000, Math.round(baseDelay * jitterFactor)));
       this.status = 'reconnecting';
       this.statusDetail =
-        maxAttempts === 0
+        effectiveMaxAttempts === 0
           ? `Retry #${this.reconnectAttempts} (Unlimited)`
-          : `Attempt ${this.reconnectAttempts}/${maxAttempts}`;
+          : `Attempt ${this.reconnectAttempts}/${effectiveMaxAttempts}`;
       this.nextActionAtMs = Date.now() + computedDelay;
       this.appendLog(
         'system',
-        `Scheduling auto-reconnect attempt ${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ' (Unlimited)'} in ${(computedDelay / 1000).toFixed(1)}s...`
+        `Scheduling auto-reconnect attempt ${this.reconnectAttempts}${effectiveMaxAttempts > 0 ? `/${effectiveMaxAttempts}` : ' (Unlimited)'} in ${(computedDelay / 1000).toFixed(1)}s...`
       );
       notifyBotDiscord(this.config, {
         kind: 'disconnect',
         title: 'Bot Disconnected (Reconnecting)',
-        description: `Reason: ${reason}. Retry #${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ' (Unlimited)'} in ${(computedDelay / 1000).toFixed(1)}s.`,
+        description: `Reason: ${reason}. Retry #${this.reconnectAttempts}${effectiveMaxAttempts > 0 ? `/${effectiveMaxAttempts}` : ' (Unlimited)'} in ${(computedDelay / 1000).toFixed(1)}s.`,
       });
       this.emitState();
 
@@ -1244,10 +1257,10 @@ export class BotSession {
       this.status = isError ? 'crashed' : 'offline';
       this.statusDetail = null;
       this.nextActionAtMs = null;
-      if (enabled && maxAttempts > 0 && this.reconnectAttempts >= maxAttempts) {
+      if (enabled && effectiveMaxAttempts > 0 && this.reconnectAttempts >= effectiveMaxAttempts) {
         this.appendLog(
           'error',
-          `Auto-reconnect exhausted (${maxAttempts} attempts). Bot marked ${this.status}.`
+          `Auto-reconnect exhausted (${effectiveMaxAttempts} attempts). Bot marked ${this.status}.`
         );
       }
       notifyBotDiscord(this.config, {

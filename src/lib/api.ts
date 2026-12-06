@@ -66,6 +66,7 @@ class ApiClient {
     gearNav?: BotConfig['gearNav'];
     alerts?: BotConfig['alerts'];
     alwaysOn?: boolean;
+    reconnect?: BotConfig['reconnect'];
   }): Promise<{ bot: BotView }> {
     return this.request('/api/bots', {
       method: 'POST',

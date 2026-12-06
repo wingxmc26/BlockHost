@@ -83,45 +83,70 @@ class PersistentStore {
             ? (parsed.botDiscordWebhooks as Record<string, string>)
             : {};
 
+        let hadMigration = false;
+        if (resolvedPrefs.defaultMaxReconnectAttempts === 5) {
+          resolvedPrefs.defaultMaxReconnectAttempts = 0;
+          hadMigration = true;
+        }
+
         const normalizedBots: BotConfig[] = Array.isArray(parsed.bots)
-          ? parsed.bots.map((b) => ({
-              ...b,
-              afk: b.afk ?? structuredClone(DEFAULT_AFK_CONFIG),
-              reconnect: b.reconnect ?? structuredClone(DEFAULT_RECONNECT_CONFIG),
-              schedule: b.schedule ?? structuredClone(DEFAULT_SCHEDULE_CONFIG),
-              autoCycle: b.autoCycle ?? structuredClone(DEFAULT_AUTO_CYCLE_CONFIG),
-              inGameAuth: {
-                ...(structuredClone(DEFAULT_IN_GAME_AUTH_CONFIG)),
-                ...(b.inGameAuth ?? {}),
-                hasPassword: Boolean(rawSecrets[b.id]),
-              },
-              automation: {
-                ...(structuredClone(DEFAULT_AUTOMATION_CONFIG)),
-                ...(b.automation ?? {}),
-              },
-              safety: {
-                ...(structuredClone(DEFAULT_SAFETY_CONFIG)),
-                ...(b.safety ?? {}),
-              },
-              chatAutomation: {
-                ...(structuredClone(DEFAULT_CHAT_AUTOMATION_CONFIG)),
-                ...(b.chatAutomation ?? {}),
-              },
-              proximityGuard: {
-                ...(structuredClone(DEFAULT_PROXIMITY_GUARD_CONFIG)),
-                ...(b.proximityGuard ?? {}),
-              },
-              gearNav: {
-                ...(structuredClone(DEFAULT_GEAR_NAV_CONFIG)),
-                ...(b.gearNav ?? {}),
-              },
-              alerts: {
-                ...(structuredClone(DEFAULT_ALERT_CONFIG)),
-                ...(b.alerts ?? {}),
-                hasCustomWebhook: Boolean(rawBotWebhooks[b.id]),
-              },
-              alwaysOn: typeof b.alwaysOn === 'boolean' ? b.alwaysOn : true,
-            }))
+          ? parsed.bots.map((b) => {
+              const rawReconnect = b.reconnect ?? structuredClone(DEFAULT_RECONNECT_CONFIG);
+              const maxAttempts =
+                typeof rawReconnect.maxAttempts === 'number' && rawReconnect.maxAttempts === 5
+                  ? 0
+                  : (rawReconnect.maxAttempts ?? 0);
+              if (rawReconnect.maxAttempts === 5 || rawReconnect.maxAttempts === undefined) {
+                hadMigration = true;
+              }
+              const alwaysOn = typeof b.alwaysOn === 'boolean' ? b.alwaysOn : true;
+              if (typeof b.alwaysOn !== 'boolean') {
+                hadMigration = true;
+              }
+
+              return {
+                ...b,
+                afk: b.afk ?? structuredClone(DEFAULT_AFK_CONFIG),
+                reconnect: {
+                  ...rawReconnect,
+                  maxAttempts,
+                  smartJitter: rawReconnect.smartJitter ?? true,
+                },
+                schedule: b.schedule ?? structuredClone(DEFAULT_SCHEDULE_CONFIG),
+                autoCycle: b.autoCycle ?? structuredClone(DEFAULT_AUTO_CYCLE_CONFIG),
+                inGameAuth: {
+                  ...(structuredClone(DEFAULT_IN_GAME_AUTH_CONFIG)),
+                  ...(b.inGameAuth ?? {}),
+                  hasPassword: Boolean(rawSecrets[b.id]),
+                },
+                automation: {
+                  ...(structuredClone(DEFAULT_AUTOMATION_CONFIG)),
+                  ...(b.automation ?? {}),
+                },
+                safety: {
+                  ...(structuredClone(DEFAULT_SAFETY_CONFIG)),
+                  ...(b.safety ?? {}),
+                },
+                chatAutomation: {
+                  ...(structuredClone(DEFAULT_CHAT_AUTOMATION_CONFIG)),
+                  ...(b.chatAutomation ?? {}),
+                },
+                proximityGuard: {
+                  ...(structuredClone(DEFAULT_PROXIMITY_GUARD_CONFIG)),
+                  ...(b.proximityGuard ?? {}),
+                },
+                gearNav: {
+                  ...(structuredClone(DEFAULT_GEAR_NAV_CONFIG)),
+                  ...(b.gearNav ?? {}),
+                },
+                alerts: {
+                  ...(structuredClone(DEFAULT_ALERT_CONFIG)),
+                  ...(b.alerts ?? {}),
+                  hasCustomWebhook: Boolean(rawBotWebhooks[b.id]),
+                },
+                alwaysOn,
+              };
+            })
           : [];
 
         this.state = {
@@ -131,6 +156,10 @@ class PersistentStore {
           globalDiscordWebhook: rawGlobalWebhook,
           botDiscordWebhooks: { ...rawBotWebhooks },
         };
+
+        if (hadMigration) {
+          this.flushSync();
+        }
       } catch (err) {
         console.error('[Store] Failed to parse existing store file; starting fresh backup.', err);
         const backupPath = `${this.dbPath}.corrupt.${Date.now()}`;

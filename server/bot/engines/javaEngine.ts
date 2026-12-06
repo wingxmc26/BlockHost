@@ -1,3 +1,5 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import mineflayer, { type Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { store } from '../../storage/store.ts';
@@ -200,6 +202,34 @@ export class JavaBotEngine implements BotEngineAdapter {
       if (versionOption) {
         botOptions.version = versionOption;
       }
+
+      // Ensure IPv4 socket connection is preferred to prevent AggregateError on cloud hosts (Railway, VPS)
+      // where dual-stack DNS returns unreachable IPv6 addresses before IPv4
+      (botOptions as unknown as { connect: (client: unknown) => void }).connect = (client: any) => {
+        const rawHost = this.config.serverIp.trim();
+        const rawPort = Number(this.config.serverPort) || 25565;
+
+        const connectSocket = (targetHost: string, targetPort: number) => {
+          const socket = net.connect({
+            host: targetHost,
+            port: targetPort,
+            family: 4,
+          });
+          client.setSocket(socket);
+        };
+
+        if (rawPort === 25565 && net.isIP(rawHost) === 0 && rawHost !== 'localhost') {
+          dns.resolveSrv(`_minecraft._tcp.${rawHost}`, (err, addresses) => {
+            if (!err && addresses && addresses.length > 0) {
+              connectSocket(addresses[0].name, addresses[0].port);
+            } else {
+              connectSocket(rawHost, rawPort);
+            }
+          });
+        } else {
+          connectSocket(rawHost, rawPort);
+        }
+      };
 
       const bot = mineflayer.createBot(botOptions);
       this.bot = bot;

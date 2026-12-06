@@ -3,6 +3,7 @@ import { Activity, CalendarClock, ChevronDown, ChevronRight, Info, X } from 'luc
 import { api } from '../lib/api';
 import {
   DEFAULT_AUTO_CYCLE_CONFIG,
+  DEFAULT_RECONNECT_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
   type AuthMode,
   type AutoCycleConfig,
@@ -151,6 +152,11 @@ export function BotFormModal({
             schedule,
             autoCycle,
             alwaysOn,
+            reconnect: {
+              ...DEFAULT_RECONNECT_CONFIG,
+              maxAttempts: 0,
+              smartJitter: true,
+            },
           });
       onSaved(res.bot);
       onClose();

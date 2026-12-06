@@ -125,9 +125,14 @@ export function BotSettingsView({
   const activeBot = bots.find((b) => b.config.id === selectedBotId) ?? bots[0] ?? null;
 
   const [afk, setAfk] = useState<AfkActivityConfig | null>(activeBot?.config.afk ?? null);
-  const [reconnect, setReconnect] = useState<ReconnectConfig | null>(
-    activeBot?.config.reconnect ?? null
-  );
+  const [reconnect, setReconnect] = useState<ReconnectConfig | null>(() => {
+    if (!activeBot?.config.reconnect) return null;
+    const rc = structuredClone(activeBot.config.reconnect);
+    if (rc.maxAttempts === 5 || activeBot.config.alwaysOn) {
+      rc.maxAttempts = 0;
+    }
+    return rc;
+  });
   const [schedule, setSchedule] = useState<BotScheduleConfig | null>(
     activeBot?.config.schedule ?? null
   );
@@ -194,7 +199,11 @@ export function BotSettingsView({
       const nextAlerts = structuredClone(activeBot.config.alerts ?? DEFAULT_ALERT_CONFIG);
 
       setAfk(structuredClone(activeBot.config.afk));
-      setReconnect(structuredClone(activeBot.config.reconnect));
+      const rc = structuredClone(activeBot.config.reconnect);
+      if (rc.maxAttempts === 5 || activeBot.config.alwaysOn) {
+        rc.maxAttempts = 0;
+      }
+      setReconnect(rc);
       setSchedule(structuredClone(activeBot.config.schedule ?? DEFAULT_SCHEDULE_CONFIG));
       setAutoCycle(structuredClone(activeBot.config.autoCycle ?? DEFAULT_AUTO_CYCLE_CONFIG));
       setInGameAuth(

@@ -1,3 +1,5 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import bedrock from 'bedrock-protocol';
 import mcp from 'minecraft-protocol';
 import { formatEngineError } from './engines/types.ts';
@@ -54,10 +56,35 @@ export async function pingMinecraftServer(input: {
         ? input.mcVersion.trim()
         : undefined;
 
-    const pingPromise = mcp.ping({
-      host: input.serverIp,
-      port: input.serverPort,
+    const rawHost = input.serverIp.trim();
+    const rawPort = Number(input.serverPort) || 25565;
+
+    const pingPromise = (mcp.ping as unknown as (opts: unknown) => Promise<unknown>)({
+      host: rawHost,
+      port: rawPort,
       ...(versionOption ? { version: versionOption } : {}),
+      connect: (client: any) => {
+        const connectSocket = (targetHost: string, targetPort: number) => {
+          const socket = net.connect({
+            host: targetHost,
+            port: targetPort,
+            family: 4,
+          });
+          client.setSocket(socket);
+        };
+
+        if (rawPort === 25565 && net.isIP(rawHost) === 0 && rawHost !== 'localhost') {
+          dns.resolveSrv(`_minecraft._tcp.${rawHost}`, (err, addresses) => {
+            if (!err && addresses && addresses.length > 0) {
+              connectSocket(addresses[0].name, addresses[0].port);
+            } else {
+              connectSocket(rawHost, rawPort);
+            }
+          });
+        } else {
+          connectSocket(rawHost, rawPort);
+        }
+      },
     });
 
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
