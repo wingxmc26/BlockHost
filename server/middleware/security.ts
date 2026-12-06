@@ -153,6 +153,7 @@ export const reconnectConfigSchema = z.object({
   delayMs: z.number().int().min(2000).max(300000),
   maxAttempts: z.number().int().min(0).max(100),
   backoffMultiplier: z.number().min(1).max(4),
+  smartJitter: z.boolean().optional().default(true),
 });
 
 export const scheduleConfigSchema = z.object({
@@ -378,6 +379,7 @@ export const createBotSchema = z.object({
   proximityGuard: proximityGuardConfigSchema.optional(),
   gearNav: gearNavConfigSchema.optional(),
   alerts: alertConfigSchema.optional(),
+  alwaysOn: z.boolean().optional().default(true),
 });
 
 export const updateBotSchema = createBotSchema.partial();
@@ -391,6 +393,7 @@ export const botCommandSchema = z.object({
 });
 
 export const preferencesSchema = z.object({
+  defaultAlwaysOn: z.boolean().optional().default(true),
   defaultReconnectEnabled: z.boolean(),
   defaultReconnectDelayMs: z.number().int().min(2000).max(300000),
   defaultMaxReconnectAttempts: z.number().int().min(0).max(100),

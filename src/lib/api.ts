@@ -65,6 +65,7 @@ class ApiClient {
     proximityGuard?: BotConfig['proximityGuard'];
     gearNav?: BotConfig['gearNav'];
     alerts?: BotConfig['alerts'];
+    alwaysOn?: boolean;
   }): Promise<{ bot: BotView }> {
     return this.request('/api/bots', {
       method: 'POST',
@@ -97,6 +98,7 @@ class ApiClient {
         | 'proximityGuard'
         | 'gearNav'
         | 'alerts'
+        | 'alwaysOn'
       >
     >
   ): Promise<{ bot: BotView }> {

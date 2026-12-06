@@ -42,7 +42,7 @@ interface BotManagerViewProps {
   onBotUpdated: (bot: BotView) => void;
 }
 
-type FilterKey = 'all' | 'online' | 'offline' | 'crashed' | 'java' | 'bedrock';
+type FilterKey = 'all' | 'online' | 'offline' | 'always_on' | 'crashed' | 'java' | 'bedrock';
 
 export function BotManagerView({
   bots,
@@ -76,6 +76,7 @@ export function BotManagerView({
   const filtered = bots.filter(({ config, runtime }) => {
     if (filter === 'online' && runtime.status !== 'online') return false;
     if (filter === 'offline' && runtime.status !== 'offline') return false;
+    if (filter === 'always_on' && !config.alwaysOn) return false;
     if (filter === 'crashed' && runtime.status !== 'crashed') return false;
     if (filter === 'java' && config.edition !== 'java') return false;
     if (filter === 'bedrock' && config.edition !== 'bedrock') return false;
@@ -153,6 +154,7 @@ export function BotManagerView({
     { id: 'all', label: 'All' },
     { id: 'online', label: 'Online' },
     { id: 'offline', label: 'Offline' },
+    { id: 'always_on', label: '24/7 Always-On' },
     { id: 'crashed', label: 'Crashed' },
     { id: 'java', label: 'Java' },
     { id: 'bedrock', label: 'Bedrock' },
@@ -287,6 +289,12 @@ export function BotManagerView({
                           <span className="font-mono">{config.mcVersion}</span>
                           <span aria-hidden="true">·</span>
                           <span>{config.authMode === 'microsoft' ? 'Microsoft Auth' : 'Offline Auth'}</span>
+                          {config.alwaysOn && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-400 font-medium">24/7 Always-On</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -331,6 +339,13 @@ export function BotManagerView({
 
                   <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <span>Schedule: {formatScheduleSummary(config.schedule)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono">
+                      {config.reconnect.maxAttempts === 0
+                        ? 'Unlimited kick retries'
+                        : `Max ${config.reconnect.maxAttempts} retries`}
+                      {config.reconnect.smartJitter !== false ? ' (Jittered)' : ''}
+                    </span>
                     {(config.autoCycle.joinDelayMs > 0 ||
                       config.autoCycle.leaveDelayMs > 0 ||
                       config.autoCycle.autoLeaveEnabled) && (

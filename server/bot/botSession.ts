@@ -71,6 +71,7 @@ export class BotSession {
 
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private joinDelayTimer: ReturnType<typeof setTimeout> | null = null;
   private leaveDelayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -362,6 +363,7 @@ export class BotSession {
     this.sessionStartedAtMs = null;
     this.lastUptimeFlushedAtMs = null;
     this.reconnectAttempts = 0;
+    this.clearStableConnectionTimer();
     this.playerPosition = null;
     this.health = null;
     this.food = null;
@@ -766,7 +768,6 @@ export class BotSession {
           const now = Date.now();
           this.sessionStartedAtMs = now;
           this.lastUptimeFlushedAtMs = now;
-          this.reconnectAttempts = 0;
           this.lastError = null;
           this.lastActivityAt = new Date(now).toISOString();
           this.inGameAuthAttempts = 0;
@@ -778,6 +779,15 @@ export class BotSession {
           this.startTelemetrySampler();
           this.scheduleAutoLeaveIfEnabled();
           this.startPostSpawnAuthCheck();
+
+          // Reset reconnect attempts after staying stable for 30s to allow backoff on rapid kicks
+          this.clearStableConnectionTimer();
+          this.stableConnectionTimer = setTimeout(() => {
+            this.stableConnectionTimer = null;
+            if (this.status === 'online') {
+              this.reconnectAttempts = 0;
+            }
+          }, 30000);
         } else if (detail) {
           this.lastDisconnectReason = detail;
         }
@@ -1177,6 +1187,7 @@ export class BotSession {
     this.flushLiveUptime(true);
     this.afkController.stop();
     this.adapter = null;
+    this.clearStableConnectionTimer();
     this.sessionStartedAtMs = null;
     this.lastUptimeFlushedAtMs = null;
     this.playerPosition = null;
@@ -1193,24 +1204,30 @@ export class BotSession {
       this.lastError = reason;
     }
 
-    const { enabled, delayMs, maxAttempts, backoffMultiplier } = this.config.reconnect;
+    const { enabled, delayMs, maxAttempts, backoffMultiplier, smartJitter } = this.config.reconnect;
     if (enabled && (maxAttempts === 0 || this.reconnectAttempts < maxAttempts)) {
       this.reconnectAttempts += 1;
-      const computedDelay = Math.min(
+      const baseDelay = Math.min(
         300000,
         Math.round(delayMs * Math.pow(backoffMultiplier, Math.max(0, this.reconnectAttempts - 1)))
       );
+      // Apply ±15% anti-ban timing jitter to prevent fixed-interval fingerprinting
+      const jitterFactor = smartJitter !== false ? 0.85 + Math.random() * 0.3 : 1.0;
+      const computedDelay = Math.max(2000, Math.min(300000, Math.round(baseDelay * jitterFactor)));
       this.status = 'reconnecting';
-      this.statusDetail = `Attempt ${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ''}`;
+      this.statusDetail =
+        maxAttempts === 0
+          ? `Retry #${this.reconnectAttempts} (Unlimited)`
+          : `Attempt ${this.reconnectAttempts}/${maxAttempts}`;
       this.nextActionAtMs = Date.now() + computedDelay;
       this.appendLog(
         'system',
-        `Scheduling auto-reconnect attempt ${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ''} in ${(computedDelay / 1000).toFixed(1)}s...`
+        `Scheduling auto-reconnect attempt ${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ' (Unlimited)'} in ${(computedDelay / 1000).toFixed(1)}s...`
       );
       notifyBotDiscord(this.config, {
         kind: 'disconnect',
         title: 'Bot Disconnected (Reconnecting)',
-        description: `Reason: ${reason}. Retry #${this.reconnectAttempts} in ${(computedDelay / 1000).toFixed(1)}s.`,
+        description: `Reason: ${reason}. Retry #${this.reconnectAttempts}${maxAttempts > 0 ? `/${maxAttempts}` : ' (Unlimited)'} in ${(computedDelay / 1000).toFixed(1)}s.`,
       });
       this.emitState();
 
@@ -1683,6 +1700,13 @@ export class BotSession {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private clearStableConnectionTimer(): void {
+    if (this.stableConnectionTimer) {
+      clearTimeout(this.stableConnectionTimer);
+      this.stableConnectionTimer = null;
     }
   }
 

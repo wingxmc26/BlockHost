@@ -45,8 +45,9 @@ export interface AfkActivityConfig {
 export interface ReconnectConfig {
   enabled: boolean;
   delayMs: number;
-  maxAttempts: number;
+  maxAttempts: number; // 0 = unlimited retries
   backoffMultiplier: number;
+  smartJitter?: boolean;
 }
 
 export interface BotScheduleConfig {
@@ -251,6 +252,7 @@ export interface BotConfig {
   proximityGuard: ProximityGuardConfig;
   gearNav: GearNavConfig;
   alerts: AlertConfig;
+  alwaysOn: boolean;
   notes: string;
   totalUptimeSeconds: number;
   lastActiveAt: string | null;
@@ -314,6 +316,7 @@ export interface ConsoleLogEntry {
 }
 
 export interface UserPreferences {
+  defaultAlwaysOn?: boolean;
   defaultReconnectEnabled: boolean;
   defaultReconnectDelayMs: number;
   defaultMaxReconnectAttempts: number;
@@ -380,8 +383,9 @@ export const DEFAULT_AFK_CONFIG: AfkActivityConfig = {
 export const DEFAULT_RECONNECT_CONFIG: ReconnectConfig = {
   enabled: true,
   delayMs: 8000,
-  maxAttempts: 5,
+  maxAttempts: 0, // 0 = unlimited retries
   backoffMultiplier: 1.5,
+  smartJitter: true,
 };
 
 export const DEFAULT_SCHEDULE_CONFIG: BotScheduleConfig = {

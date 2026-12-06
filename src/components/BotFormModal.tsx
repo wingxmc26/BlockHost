@@ -48,6 +48,7 @@ export function BotFormModal({
   const [username, setUsername] = useState(editingBot?.username ?? '');
   const [mcVersion, setMcVersion] = useState(editingBot?.mcVersion ?? 'auto');
   const [authMode, setAuthMode] = useState<AuthMode>(editingBot?.authMode ?? 'offline');
+  const [alwaysOn, setAlwaysOn] = useState<boolean>(editingBot?.alwaysOn ?? true);
   const [notes, setNotes] = useState(editingBot?.notes ?? '');
 
   const [showTiming, setShowTiming] = useState(
@@ -121,7 +122,7 @@ export function BotFormModal({
         ? await api.updateBot(
             editingBot.id,
             connectionLocked
-              ? { name: name.trim(), notes: notes.trim(), schedule, autoCycle }
+              ? { name: name.trim(), notes: notes.trim(), schedule, autoCycle, alwaysOn }
               : {
                   name: name.trim(),
                   edition,
@@ -134,6 +135,7 @@ export function BotFormModal({
                   notes: notes.trim(),
                   schedule,
                   autoCycle,
+                  alwaysOn,
                 }
           )
         : await api.createBot({
@@ -148,6 +150,7 @@ export function BotFormModal({
             notes: notes.trim(),
             schedule,
             autoCycle,
+            alwaysOn,
           });
       onSaved(res.bot);
       onClose();
@@ -517,6 +520,21 @@ export function BotFormModal({
                 </div>
               </div>
             )}
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-3 text-xs">
+            <div>
+              <div className="font-medium text-slate-200">24/7 Always-On Autostart</div>
+              <div className="text-slate-400 mt-0.5">
+                Automatically start this bot in a staggered queue whenever CraftRelay or Railway restarts.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={alwaysOn}
+              onChange={(e) => setAlwaysOn(e.target.checked)}
+              className="w-4 h-4 accent-emerald-500 cursor-pointer shrink-0"
+            />
           </div>
 
           <div>

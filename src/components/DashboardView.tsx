@@ -54,6 +54,7 @@ export function DashboardView({
   const javaCount = bots.filter((b) => b.config.edition === 'java').length;
   const bedrockCount = bots.filter((b) => b.config.edition === 'bedrock').length;
   const geyserCount = bots.filter((b) => b.config.connectionMode === 'geyser_bedrock').length;
+  const alwaysOnCount = bots.filter((b) => b.config.alwaysOn).length;
 
   const recentBots = [...bots]
     .sort((a, b) => {
@@ -68,6 +69,7 @@ export function DashboardView({
 
   const kpis = [
     { label: 'Total Bots', value: String(totalBots), sub: `${javaCount} Java · ${bedrockCount} Bedrock` },
+    { label: '24/7 Always-On', value: String(alwaysOnCount), sub: 'Auto-start on boot', accent: alwaysOnCount > 0 ? 'text-emerald-400' : undefined },
     { label: 'Online Bots', value: String(onlineBots), sub: onlineBots > 0 ? 'Active sessions' : 'None running', accent: 'text-emerald-400' },
     { label: 'Offline Bots', value: String(offlineBots), sub: 'Ready to launch' },
     { label: 'Crashed Bots', value: String(crashedBots), sub: crashedBots > 0 ? 'Check console logs' : 'Zero faults', accent: crashedBots > 0 ? 'text-rose-400' : undefined },
@@ -76,7 +78,7 @@ export function DashboardView({
 
   return (
     <div className="space-y-8">
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         {kpis.map((item) => (
           <div
             key={item.label}
@@ -174,6 +176,12 @@ export function DashboardView({
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{formatConnectionMode(config.connectionMode)}</span>
+                          {config.alwaysOn && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-400 font-medium">24/7 Always-On</span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span className="font-mono tabular-nums">
                             {runtime.status === 'online'
@@ -275,6 +283,18 @@ export function DashboardView({
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 RakNet UDP protocol for Bedrock Dedicated Servers. Packet-level movement, look,
                 sneak, and chat; block breaking disabled gracefully.
+              </p>
+            </div>
+
+            <div className="pt-4 border-t border-[#242B35]">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-slate-100">24/7 Auto-Start &amp; Kick Recovery</span>
+                <span className="font-mono text-xs tabular-nums text-emerald-400">
+                  {alwaysOnCount} bots
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                Staggered queue boots bots on backend launch with smart exponential backoff &amp; anti-ban timing jitter.
               </p>
             </div>
           </div>

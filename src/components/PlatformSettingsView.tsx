@@ -161,7 +161,19 @@ export function PlatformSettingsView({
             )}
 
             <div className="space-y-3 pb-4 border-b border-[#242B35]">
-              <h2 className="text-sm font-semibold text-slate-100">Default Bot Reconnect Policy</h2>
+              <h2 className="text-sm font-semibold text-slate-100">Default Bot Lifecycle &amp; Reconnect Policy</h2>
+
+              <label className="flex items-center gap-2.5 text-sm text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prefs.defaultAlwaysOn ?? true}
+                  onChange={(e) =>
+                    setPrefs({ ...prefs, defaultAlwaysOn: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-emerald-500"
+                />
+                <span>Enable 24/7 Always-On (Auto-start on server reboot) on new bots</span>
+              </label>
 
               <label className="flex items-center gap-2.5 text-sm text-slate-200 cursor-pointer">
                 <input
@@ -192,7 +204,14 @@ export function PlatformSettingsView({
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-slate-400">Default Max Reconnect Attempts</span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Default Max Reconnect Attempts</span>
+                    <span className="text-[11px] font-mono text-emerald-400">
+                      {prefs.defaultMaxReconnectAttempts === 0
+                        ? '0 = Unlimited'
+                        : `${prefs.defaultMaxReconnectAttempts} max`}
+                    </span>
+                  </div>
                   <input
                     type="number"
                     min={0}

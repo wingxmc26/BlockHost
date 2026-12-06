@@ -27,9 +27,10 @@ export interface StoredData {
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  defaultAlwaysOn: true,
   defaultReconnectEnabled: true,
   defaultReconnectDelayMs: 8000,
-  defaultMaxReconnectAttempts: 5,
+  defaultMaxReconnectAttempts: 0,
   consoleAutoScroll: true,
   consoleTimestamps: true,
 };
@@ -119,6 +120,7 @@ class PersistentStore {
                 ...(b.alerts ?? {}),
                 hasCustomWebhook: Boolean(rawBotWebhooks[b.id]),
               },
+              alwaysOn: typeof b.alwaysOn === 'boolean' ? b.alwaysOn : true,
             }))
           : [];
 

@@ -11,8 +11,10 @@ import {
   KeyRound,
   MessageSquarePlus,
   Plus,
+  RotateCw,
   Save,
   Send,
+  Server,
   Shield,
   ShieldCheck,
   Timer,
@@ -147,6 +149,7 @@ export function BotSettingsView({
   );
   const [gearNav, setGearNav] = useState<GearNavConfig | null>(activeBot?.config.gearNav ?? null);
   const [alerts, setAlerts] = useState<AlertConfig | null>(activeBot?.config.alerts ?? null);
+  const [alwaysOn, setAlwaysOn] = useState<boolean>(activeBot?.config.alwaysOn ?? true);
 
   const [joinCommandsText, setJoinCommandsText] = useState('');
   const [autoChatMessagesText, setAutoChatMessagesText] = useState('');
@@ -203,6 +206,7 @@ export function BotSettingsView({
       setProximityGuard(nextProximityGuard);
       setGearNav(nextGearNav);
       setAlerts(nextAlerts);
+      setAlwaysOn(activeBot.config.alwaysOn ?? true);
       setJoinCommandsText(nextAutomation.joinCommands.join('\n'));
       setAutoChatMessagesText(nextAutomation.autoChatMessages.join('\n'));
       setTrustedPlayersInput(nextChatAutomation.trustedPlayers.join(', '));
@@ -437,11 +441,12 @@ export function BotSettingsView({
         },
         gearNav: payloadGearNav,
         alerts,
+        alwaysOn,
       });
       onBotUpdated(res.bot);
       setFeedback({
         type: 'ok',
-        text: 'All bot schedule, automation, guard, gear, Discord, AFK, and safety settings saved.',
+        text: 'All bot 24/7 always-on, schedule, automation, guard, gear, Discord, AFK, and safety settings saved.',
       });
     } catch (err) {
       setFeedback({
@@ -2613,9 +2618,52 @@ export function BotSettingsView({
               <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-50">Auto-Reconnect Policy</h2>
+                    <div className="flex items-center gap-2">
+                      <Server className="w-4 h-4 text-emerald-400" />
+                      <h2 className="text-base font-semibold text-slate-50">24/7 Always-On Autostart</h2>
+                    </div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Automatically attempt reconnection after unexpected disconnects or kicks.
+                      Automatically starts this bot whenever CraftRelay or the Railway/VPS server reboots.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alwaysOn}
+                      onChange={(e) => setAlwaysOn(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>24/7 Always-On</span>
+                  </label>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-medium text-slate-200">Container Reboot Persistence</div>
+                    <div className="text-slate-400 mt-0.5">
+                      {alwaysOn
+                        ? 'Active — This bot will automatically start in a staggered queue after server reboots.'
+                        : 'Disabled — Bot requires manual start or an active schedule to run.'}
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono text-[11px] shrink-0 ${
+                      alwaysOn ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                  >
+                    {alwaysOn ? 'AUTO-START ENABLED' : 'MANUAL START ONLY'}
+                  </span>
+                </div>
+              </section>
+
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <RotateCw className="w-4 h-4 text-emerald-400" />
+                      <h2 className="text-base font-semibold text-slate-50">Auto-Reconnect &amp; Kick Recovery</h2>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Automatically recover from kicks, server reboots, network drops, or proxy timeouts.
                     </p>
                   </div>
                   <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-200 cursor-pointer">
@@ -2629,48 +2677,103 @@ export function BotSettingsView({
                   </label>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Initial Delay (ms)</span>
-                    <input
-                      type="number"
-                      min={2000}
-                      max={300000}
-                      step={500}
-                      value={reconnect.delayMs}
-                      onChange={(e) => setReconnect({ ...reconnect, delayMs: Number(e.target.value) })}
-                      className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
-                    />
-                  </label>
+                <div className={`space-y-4 ${!reconnect.enabled ? 'opacity-50 pointer-events-none' : ''}`}>
+                  <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">
+                          Unlimited Retries on Kick
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {reconnect.maxAttempts === 0
+                            ? 'Bot will continuously retry with exponential backoff until the server is back online.'
+                            : `Currently stops after ${reconnect.maxAttempts} consecutive attempts.`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReconnect({
+                            ...reconnect,
+                            maxAttempts: reconnect.maxAttempts === 0 ? 5 : 0,
+                          })
+                        }
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                          reconnect.maxAttempts === 0
+                            ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-300'
+                            : 'bg-[#181D24] border-[#242B35] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {reconnect.maxAttempts === 0 ? 'Unlimited Active' : 'Set to Unlimited'}
+                      </button>
+                    </div>
 
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Max Attempts (0 = unlimited)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={reconnect.maxAttempts}
-                      onChange={(e) =>
-                        setReconnect({ ...reconnect, maxAttempts: Number(e.target.value) })
-                      }
-                      className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
-                    />
-                  </label>
+                    <div className="pt-2 border-t border-[#1C222B] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-200">Anti-Ban Timing Jitter (±15%)</div>
+                        <div className="text-slate-400 text-[11px]">
+                          Varies reconnect delay randomly to avoid Spigot/Paper anti-bot rate-limit fingerprints.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={reconnect.smartJitter !== false}
+                        onChange={(e) =>
+                          setReconnect({ ...reconnect, smartJitter: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                      />
+                    </div>
+                  </div>
 
-                  <label className="space-y-1">
-                    <span className="text-slate-400">Backoff Multiplier</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={4}
-                      step={0.1}
-                      value={reconnect.backoffMultiplier}
-                      onChange={(e) =>
-                        setReconnect({ ...reconnect, backoffMultiplier: Number(e.target.value) })
-                      }
-                      className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
-                    />
-                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Initial Delay (ms)</span>
+                      <input
+                        type="number"
+                        min={2000}
+                        max={300000}
+                        step={500}
+                        value={reconnect.delayMs}
+                        onChange={(e) => setReconnect({ ...reconnect, delayMs: Number(e.target.value) })}
+                        className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Max Attempts</span>
+                        <span className="text-[11px] font-mono text-emerald-400">
+                          {reconnect.maxAttempts === 0 ? '0 = Unlimited' : `${reconnect.maxAttempts} max`}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={reconnect.maxAttempts}
+                        onChange={(e) =>
+                          setReconnect({ ...reconnect, maxAttempts: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Backoff Multiplier (1.0–4.0)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={4}
+                        step={0.1}
+                        value={reconnect.backoffMultiplier}
+                        onChange={(e) =>
+                          setReconnect({ ...reconnect, backoffMultiplier: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+                  </div>
                 </div>
               </section>
             </>

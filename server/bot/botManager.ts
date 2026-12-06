@@ -31,6 +31,37 @@ export class BotManager extends EventEmitter {
     for (const botConfig of storedBots) {
       this.registerSession(botConfig);
     }
+    this.scheduleBootAutostart();
+  }
+
+  private scheduleBootAutostart(): void {
+    const alwaysOnBots = Array.from(this.sessions.values()).filter(
+      (session) => session.getConfig().alwaysOn
+    );
+    if (alwaysOnBots.length === 0) return;
+
+    console.log(
+      `[CraftRelay] Found ${alwaysOnBots.length} 24/7 Always-On bot(s). Initiating staggered auto-start...`
+    );
+
+    alwaysOnBots.forEach((session, index) => {
+      const delayMs = 2500 + index * 2000;
+      setTimeout(() => {
+        try {
+          if (session.getStatus() === 'offline' || session.getStatus() === 'crashed') {
+            console.log(
+              `[CraftRelay] [24/7 Autostart] Launching bot "${session.getConfig().name}" (${session.getConfig().serverIp}:${session.getConfig().serverPort})...`
+            );
+            session.start();
+          }
+        } catch (err) {
+          console.error(
+            `[CraftRelay] [24/7 Autostart] Failed to auto-start bot "${session.getConfig().name}":`,
+            err
+          );
+        }
+      }, delayMs).unref();
+    });
   }
 
   private registerSession(config: BotConfig): BotSession {
@@ -102,6 +133,7 @@ export class BotManager extends EventEmitter {
     proximityGuard?: BotConfig['proximityGuard'];
     gearNav?: BotConfig['gearNav'];
     alerts?: Omit<BotConfig['alerts'], 'hasCustomWebhook'> & { hasCustomWebhook?: boolean };
+    alwaysOn?: boolean;
   }): Promise<BotView> {
     if (this.sessions.size >= env.maxGlobalBots) {
       throw new Error(`Server bot capacity reached (maximum ${env.maxGlobalBots} total bots).`);
@@ -166,6 +198,10 @@ export class BotManager extends EventEmitter {
             hasCustomWebhook: false,
           }
         : structuredClone(DEFAULT_ALERT_CONFIG),
+      alwaysOn:
+        typeof input.alwaysOn === 'boolean'
+          ? input.alwaysOn
+          : (prefs.defaultAlwaysOn ?? true),
       notes: input.notes ?? '',
       totalUptimeSeconds: 0,
       lastActiveAt: null,
@@ -203,6 +239,7 @@ export class BotManager extends EventEmitter {
         | 'chatAutomation'
         | 'proximityGuard'
         | 'gearNav'
+        | 'alwaysOn'
       > & {
         inGameAuth?: Omit<BotConfig['inGameAuth'], 'hasPassword'> & { hasPassword?: boolean };
         alerts?: Omit<BotConfig['alerts'], 'hasCustomWebhook'> & { hasCustomWebhook?: boolean };
@@ -269,6 +306,7 @@ export class BotManager extends EventEmitter {
         ? structuredClone(patch.gearNav)
         : current.gearNav ?? structuredClone(DEFAULT_GEAR_NAV_CONFIG),
       alerts: nextAlerts,
+      alwaysOn: patch.alwaysOn !== undefined ? patch.alwaysOn : current.alwaysOn ?? true,
       updatedAt: new Date().toISOString(),
     };
 
@@ -431,6 +469,7 @@ export class BotManager extends EventEmitter {
         ...(source.alerts ?? DEFAULT_ALERT_CONFIG),
         hasCustomWebhook: false,
       },
+      alwaysOn: source.alwaysOn ?? true,
     });
   }
 
