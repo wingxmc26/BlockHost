@@ -9,6 +9,8 @@ export type AlertEventKind =
   | 'ms_auth'
   | 'player_near'
   | 'mention'
+  | 'death'
+  | 'watched_player'
   | 'test';
 
 export interface DiscordAlertPayload {
@@ -25,6 +27,8 @@ const COLORS: Record<AlertEventKind, number> = {
   ms_auth: 0x38bdf8,
   player_near: 0xf59e0b,
   mention: 0x22c55e,
+  death: 0xef4444,
+  watched_player: 0x38bdf8,
   test: 0x22c55e,
 };
 
@@ -101,6 +105,8 @@ export function notifyBotDiscord(
   if (event.kind === 'ms_auth' && !alerts.onMsAuth) return;
   if (event.kind === 'player_near' && !alerts.onPlayerNear) return;
   if (event.kind === 'mention' && !alerts.onMention) return;
+  if (event.kind === 'death' && alerts.onDeath === false) return;
+  if (event.kind === 'watched_player' && alerts.onWatchedPlayer === false) return;
 
   const webhookUrl = resolveWebhookForBot(config);
   if (!webhookUrl) return;

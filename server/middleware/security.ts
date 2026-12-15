@@ -307,6 +307,128 @@ export const alertConfigSchema = z.object({
   onMsAuth: z.boolean(),
   onPlayerNear: z.boolean(),
   onMention: z.boolean(),
+  onDeath: z.boolean().optional().default(true),
+  onWatchedPlayer: z.boolean().optional().default(true),
+});
+
+export const scheduledCommandRuleSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  enabled: z.boolean(),
+  label: z.string().trim().min(1).max(48),
+  command: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .refine((v) => !/[\r\n]/.test(v), 'Scheduled command cannot contain line breaks'),
+  mode: z.enum(['daily', 'interval', 'once']),
+  dailyTime: z.string().regex(hhmmRegex, 'dailyTime must be HH:MM (24-hour)'),
+  daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  timezone: z.string().trim().min(1).max(64).refine(isValidTimeZone, {
+    message: 'Invalid IANA timezone identifier',
+  }),
+  intervalMinutes: z.number().int().min(1).max(10080),
+  runAt: z.string().datetime({ offset: true }).or(z.string().min(10)).nullable(),
+  offlinePolicy: z.enum(['skip', 'run_on_join_if_missed']),
+  missedWindowMinutes: z.number().int().min(5).max(1440),
+  lastRunAt: z.string().nullable().optional().default(null),
+  lastWindowKey: z.string().nullable().optional().default(null),
+});
+
+export const farmingConfigSchema = z.object({
+  autoFish: z.object({
+    enabled: z.boolean(),
+    autoEquipRod: z.boolean(),
+    reelTimeoutSec: z.number().int().min(10).max(120),
+    stopWhenInventoryFull: z.boolean(),
+  }),
+  mobGrinder: z.object({
+    enabled: z.boolean(),
+    targetMode: z.enum(['hostile', 'all_mobs', 'whitelist']),
+    targetWhitelist: z.array(z.string().trim().min(1).max(48)).max(40),
+    radiusBlocks: z.number().min(2).max(10),
+    attackIntervalMs: z.number().int().min(350).max(5000),
+    useSwordSlot: z.boolean(),
+  }),
+});
+
+export const stashConfigSchema = z.object({
+  enabled: z.boolean(),
+  chestPos: z
+    .object({
+      x: z.number().finite().min(-30000000).max(30000000),
+      y: z.number().finite().min(-64).max(320),
+      z: z.number().finite().min(-30000000).max(30000000),
+    })
+    .nullable(),
+  minFreeSlotsTrigger: z.number().int().min(1).max(30),
+  keepItems: z.array(z.string().trim().min(1).max(64)).max(50),
+  returnToAnchorAfter: z.boolean(),
+});
+
+export const macroStepSchema = z.object({
+  command: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .refine((v) => !/[\r\n]/.test(v), 'Macro command cannot contain line breaks'),
+  delayAfterMs: z.number().int().min(250).max(30000),
+});
+
+export const macroRuleSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(40),
+  steps: z.array(macroStepSchema).min(1).max(12),
+  runOnDeath: z.boolean(),
+  showInConsoleBar: z.boolean(),
+});
+
+export const deathRecoveryConfigSchema = z.object({
+  autoRecordDeath: z.boolean(),
+  autoWalkBack: z.boolean(),
+  autoRunBackCommand: z.boolean(),
+  backCommand: z
+    .string()
+    .trim()
+    .min(1)
+    .max(150)
+    .refine((v) => !/[\r\n]/.test(v), 'Back command cannot contain line breaks'),
+  deathDelayMs: z.number().int().min(500).max(30000),
+  notifyDiscord: z.boolean(),
+});
+
+export const playerActivityConfigSchema = z.object({
+  enabled: z.boolean(),
+  watchedPlayers: z.array(z.string().trim().regex(mcUsernameRegex)).max(50),
+  notifyDiscordOnWatch: z.boolean(),
+  logJoinsInConsole: z.boolean(),
+});
+
+export const stashActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('stash_now') }),
+  z.object({ action: z.literal('scan_nearest_chest') }),
+]);
+
+export const deathRecoveryActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('walk_back') }),
+  z.object({ action: z.literal('run_back_command') }),
+  z.object({ action: z.literal('clear') }),
+]);
+
+export const fleetBroadcastSchema = z.object({
+  botIds: z.array(z.string().trim().min(1).max(64)).min(1).max(50),
+  mode: z.enum(['command', 'macro']),
+  command: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .refine((v) => !/[\r\n]/.test(v), 'Command cannot contain line breaks')
+    .optional(),
+  macroName: z.string().trim().max(48).optional(),
+  steps: z.array(macroStepSchema).min(1).max(12).optional(),
+  staggerMs: z.number().int().min(200).max(15000).default(1200),
 });
 
 export const discordWebhookMutationSchema = z.discriminatedUnion('mode', [
@@ -379,6 +501,12 @@ export const createBotSchema = z.object({
   proximityGuard: proximityGuardConfigSchema.optional(),
   gearNav: gearNavConfigSchema.optional(),
   alerts: alertConfigSchema.optional(),
+  scheduledCommands: z.array(scheduledCommandRuleSchema).max(40).optional(),
+  farming: farmingConfigSchema.optional(),
+  stash: stashConfigSchema.optional(),
+  macros: z.array(macroRuleSchema).max(25).optional(),
+  deathRecovery: deathRecoveryConfigSchema.optional(),
+  playerActivity: playerActivityConfigSchema.optional(),
   alwaysOn: z.boolean().optional().default(true),
 });
 

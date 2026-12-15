@@ -1,15 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Archive,
   BellRing,
   Bot,
   CalendarClock,
   Check,
+  Clock,
   Compass,
+  Crosshair,
+  Fish,
   HeartPulse,
   Info,
   KeyRound,
   MessageSquarePlus,
+  Play,
   Plus,
   RotateCw,
   Save,
@@ -17,8 +22,12 @@ import {
   Server,
   Shield,
   ShieldCheck,
+  Skull,
+  Swords,
   Timer,
   Trash2,
+  Users,
+  Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatConnectionMode } from '../lib/formatters';
@@ -27,11 +36,15 @@ import {
   DEFAULT_AUTO_CYCLE_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
   DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_DEATH_RECOVERY_CONFIG,
+  DEFAULT_FARMING_CONFIG,
   DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PLAYER_ACTIVITY_CONFIG,
   DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
+  DEFAULT_STASH_CONFIG,
   type AfkActivityConfig,
   type AlertConfig,
   type AutoCycleConfig,
@@ -40,19 +53,29 @@ import {
   type BotView,
   type ChatAutomationConfig,
   type ChatTriggerRule,
+  type DeathRecoveryConfig,
+  type FarmingConfig,
   type GearNavConfig,
   type InGameAuthCommandFormat,
   type InGameAuthConfig,
+  type MacroRule,
+  type PlayerActivityConfig,
   type ProximityGuardConfig,
   type ReconnectConfig,
   type SafetyConfig,
+  type ScheduledCommandRule,
+  type StashConfig,
 } from '../shared/types';
 
 type SettingsSubTab =
   | 'schedule'
+  | 'cmd-schedule'
   | 'automation'
   | 'triggers'
   | 'gear'
+  | 'farming-stash'
+  | 'macros-death'
+  | 'activity'
   | 'alerts'
   | 'afk'
   | 'auth'
@@ -154,12 +177,34 @@ export function BotSettingsView({
   );
   const [gearNav, setGearNav] = useState<GearNavConfig | null>(activeBot?.config.gearNav ?? null);
   const [alerts, setAlerts] = useState<AlertConfig | null>(activeBot?.config.alerts ?? null);
+  const [scheduledCommands, setScheduledCommands] = useState<ScheduledCommandRule[]>(
+    activeBot?.config.scheduledCommands ?? []
+  );
+  const [farming, setFarming] = useState<FarmingConfig>(
+    activeBot?.config.farming ?? DEFAULT_FARMING_CONFIG
+  );
+  const [stash, setStash] = useState<StashConfig>(
+    activeBot?.config.stash ?? DEFAULT_STASH_CONFIG
+  );
+  const [macros, setMacros] = useState<MacroRule[]>(activeBot?.config.macros ?? []);
+  const [deathRecovery, setDeathRecovery] = useState<DeathRecoveryConfig>(
+    activeBot?.config.deathRecovery ?? DEFAULT_DEATH_RECOVERY_CONFIG
+  );
+  const [playerActivity, setPlayerActivity] = useState<PlayerActivityConfig>(
+    activeBot?.config.playerActivity ?? DEFAULT_PLAYER_ACTIVITY_CONFIG
+  );
   const [alwaysOn, setAlwaysOn] = useState<boolean>(activeBot?.config.alwaysOn ?? true);
 
   const [joinCommandsText, setJoinCommandsText] = useState('');
   const [autoChatMessagesText, setAutoChatMessagesText] = useState('');
   const [trustedPlayersInput, setTrustedPlayersInput] = useState('');
   const [junkItemsInput, setJunkItemsInput] = useState('');
+  const [grindWhitelistInput, setGrindWhitelistInput] = useState('');
+  const [stashKeepItemsInput, setStashKeepItemsInput] = useState('');
+  const [watchedPlayersInput, setWatchedPlayersInput] = useState('');
+  const [testingRuleId, setTestingRuleId] = useState<string | null>(null);
+  const [testingMacroId, setTestingMacroId] = useState<string | null>(null);
+  const [stashBusy, setStashBusy] = useState(false);
   const [botWebhookInput, setBotWebhookInput] = useState('');
   const [webhookBusy, setWebhookBusy] = useState(false);
   const [inGamePasswordInput, setInGamePasswordInput] = useState('');
@@ -197,6 +242,11 @@ export function BotSettingsView({
         activeBot.config.gearNav ?? DEFAULT_GEAR_NAV_CONFIG
       );
       const nextAlerts = structuredClone(activeBot.config.alerts ?? DEFAULT_ALERT_CONFIG);
+      const nextFarming = structuredClone(activeBot.config.farming ?? DEFAULT_FARMING_CONFIG);
+      const nextStash = structuredClone(activeBot.config.stash ?? DEFAULT_STASH_CONFIG);
+      const nextActivity = structuredClone(
+        activeBot.config.playerActivity ?? DEFAULT_PLAYER_ACTIVITY_CONFIG
+      );
 
       setAfk(structuredClone(activeBot.config.afk));
       const rc = structuredClone(activeBot.config.reconnect);
@@ -215,11 +265,22 @@ export function BotSettingsView({
       setProximityGuard(nextProximityGuard);
       setGearNav(nextGearNav);
       setAlerts(nextAlerts);
+      setScheduledCommands(structuredClone(activeBot.config.scheduledCommands ?? []));
+      setFarming(nextFarming);
+      setStash(nextStash);
+      setMacros(structuredClone(activeBot.config.macros ?? []));
+      setDeathRecovery(
+        structuredClone(activeBot.config.deathRecovery ?? DEFAULT_DEATH_RECOVERY_CONFIG)
+      );
+      setPlayerActivity(nextActivity);
       setAlwaysOn(activeBot.config.alwaysOn ?? true);
       setJoinCommandsText(nextAutomation.joinCommands.join('\n'));
       setAutoChatMessagesText(nextAutomation.autoChatMessages.join('\n'));
       setTrustedPlayersInput(nextChatAutomation.trustedPlayers.join(', '));
       setJunkItemsInput(nextGearNav.junkItems.join(', '));
+      setGrindWhitelistInput(nextFarming.mobGrinder.targetWhitelist.join(', '));
+      setStashKeepItemsInput(nextStash.keepItems.join(', '));
+      setWatchedPlayersInput(nextActivity.watchedPlayers.join(', '));
       setAllowedBlocksInput(activeBot.config.afk.breakBlock.allowedBlocks.join(', '));
     }
   }, [activeBot?.config.id, activeBot?.config.updatedAt]);
@@ -386,6 +447,68 @@ export function BotSettingsView({
       return;
     }
 
+    for (const rule of scheduledCommands) {
+      if (!rule.label.trim() || !rule.command.trim()) {
+        setFeedback({
+          type: 'error',
+          text: 'Every Scheduled Command rule requires both a Label and a Command.',
+        });
+        return;
+      }
+      if (!isValidTimeZone(rule.timezone.trim() || 'UTC')) {
+        setFeedback({
+          type: 'error',
+          text: `Invalid timezone "${rule.timezone}" in scheduled command "${rule.label}".`,
+        });
+        return;
+      }
+      if (rule.mode === 'daily' && rule.daysOfWeek.length === 0) {
+        setFeedback({
+          type: 'error',
+          text: `Select at least one day of the week for scheduled command "${rule.label}".`,
+        });
+        return;
+      }
+      if (rule.enabled && rule.mode === 'once' && (!rule.runAt || Number.isNaN(Date.parse(rule.runAt)))) {
+        setFeedback({
+          type: 'error',
+          text: `One-time scheduled command "${rule.label}" requires a valid date & time.`,
+        });
+        return;
+      }
+    }
+
+    for (const macro of macros) {
+      if (!macro.name.trim()) {
+        setFeedback({ type: 'error', text: 'Every Macro requires a name.' });
+        return;
+      }
+      const validSteps = macro.steps.filter((s) => s.command.trim().length > 0);
+      if (validSteps.length === 0) {
+        setFeedback({
+          type: 'error',
+          text: `Macro "${macro.name}" needs at least one non-empty command step.`,
+        });
+        return;
+      }
+    }
+
+    const parsedWatchedPlayers = watchedPlayersInput
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 50);
+
+    for (const player of parsedWatchedPlayers) {
+      if (!/^[a-zA-Z0-9_ ]{2,20}$/.test(player)) {
+        setFeedback({
+          type: 'error',
+          text: `Invalid watched player username "${player}". Usernames must be 2–20 valid characters.`,
+        });
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const blocks = allowedBlocksInput
@@ -398,6 +521,18 @@ export function BotSettingsView({
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 40);
+
+      const parsedGrindWhitelist = grindWhitelistInput
+        .split(/[,\n]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+        .slice(0, 40);
+
+      const parsedKeepItems = stashKeepItemsInput
+        .split(/[,\n]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+        .slice(0, 50);
 
       const payloadAfk: AfkActivityConfig = {
         ...afk,
@@ -435,6 +570,47 @@ export function BotSettingsView({
           parsedJunkItems.length > 0 ? parsedJunkItems : DEFAULT_GEAR_NAV_CONFIG.junkItems,
       };
 
+      const payloadScheduledCommands: ScheduledCommandRule[] = scheduledCommands.map((r) => ({
+        ...r,
+        label: r.label.trim(),
+        command: r.command.trim(),
+        timezone: r.timezone.trim() || 'UTC',
+      }));
+
+      const payloadFarming: FarmingConfig = {
+        ...farming,
+        mobGrinder: {
+          ...farming.mobGrinder,
+          targetWhitelist: parsedGrindWhitelist,
+        },
+      };
+
+      const payloadStash: StashConfig = {
+        ...stash,
+        keepItems: parsedKeepItems.length > 0 ? parsedKeepItems : DEFAULT_STASH_CONFIG.keepItems,
+      };
+
+      const payloadMacros: MacroRule[] = macros.map((m) => ({
+        ...m,
+        name: m.name.trim(),
+        steps: m.steps
+          .map((s) => ({
+            command: s.command.trim(),
+            delayAfterMs: Math.max(250, Math.min(30000, Number(s.delayAfterMs) || 800)),
+          }))
+          .filter((s) => s.command.length > 0),
+      }));
+
+      const payloadDeathRecovery: DeathRecoveryConfig = {
+        ...deathRecovery,
+        backCommand: deathRecovery.backCommand.trim() || '/back',
+      };
+
+      const payloadPlayerActivity: PlayerActivityConfig = {
+        ...playerActivity,
+        watchedPlayers: parsedWatchedPlayers,
+      };
+
       const res = await api.updateBot(config.id, {
         afk: payloadAfk,
         reconnect,
@@ -450,12 +626,18 @@ export function BotSettingsView({
         },
         gearNav: payloadGearNav,
         alerts,
+        scheduledCommands: payloadScheduledCommands,
+        farming: payloadFarming,
+        stash: payloadStash,
+        macros: payloadMacros,
+        deathRecovery: payloadDeathRecovery,
+        playerActivity: payloadPlayerActivity,
         alwaysOn,
       });
       onBotUpdated(res.bot);
       setFeedback({
         type: 'ok',
-        text: 'All bot 24/7 always-on, schedule, automation, guard, gear, Discord, AFK, and safety settings saved.',
+        text: 'All bot settings (schedule, scheduled commands, farming, stash, macros, activity, Discord, AFK, and safety) saved.',
       });
     } catch (err) {
       setFeedback({
@@ -644,11 +826,126 @@ export function BotSettingsView({
     });
   };
 
+  const handleAddScheduledCommand = () => {
+    if (scheduledCommands.length >= 25) return;
+    const nextRule: ScheduledCommandRule = {
+      id: crypto.randomUUID(),
+      enabled: true,
+      label: `Cmd #${scheduledCommands.length + 1}`,
+      command: '/say Hello!',
+      mode: 'daily',
+      dailyTime: '12:00',
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      timezone: getBrowserTimezone(),
+      intervalMinutes: 60,
+      runAt: null,
+      offlinePolicy: 'skip',
+      missedWindowMinutes: 30,
+      lastRunAt: null,
+      lastWindowKey: null,
+    };
+    setScheduledCommands([...scheduledCommands, nextRule]);
+  };
+
+  const handleUpdateScheduledCommand = (id: string, patch: Partial<ScheduledCommandRule>) => {
+    setScheduledCommands(
+      scheduledCommands.map((r) => (r.id === id ? { ...r, ...patch } : r))
+    );
+  };
+
+  const handleRemoveScheduledCommand = (id: string) => {
+    setScheduledCommands(scheduledCommands.filter((r) => r.id !== id));
+  };
+
+  const handleTestScheduledCommandNow = async (ruleId: string) => {
+    setFeedback(null);
+    setTestingRuleId(ruleId);
+    try {
+      const res = await api.runScheduledCommandNow(config.id, ruleId);
+      onBotUpdated(res.bot);
+      setFeedback({ type: 'ok', text: 'Scheduled command executed immediately on bot.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Save the rule first & ensure bot is online.',
+      });
+    } finally {
+      setTestingRuleId(null);
+    }
+  };
+
+  const handleAddMacro = () => {
+    if (macros.length >= 20) return;
+    const nextMacro: MacroRule = {
+      id: crypto.randomUUID(),
+      name: `Macro ${macros.length + 1}`,
+      steps: [{ command: '/spawn', delayAfterMs: 1000 }],
+      runOnDeath: false,
+      showInConsoleBar: true,
+    };
+    setMacros([...macros, nextMacro]);
+  };
+
+  const handleUpdateMacro = (id: string, patch: Partial<MacroRule>) => {
+    setMacros(macros.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+  };
+
+  const handleRemoveMacro = (id: string) => {
+    setMacros(macros.filter((m) => m.id !== id));
+  };
+
+  const handleTestMacroNow = async (macroId: string) => {
+    setFeedback(null);
+    setTestingMacroId(macroId);
+    try {
+      const res = await api.runMacro(config.id, macroId);
+      onBotUpdated(res.bot);
+      setFeedback({ type: 'ok', text: 'Macro sequence started on bot.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Save the macro first & ensure bot is online.',
+      });
+    } finally {
+      setTestingMacroId(null);
+    }
+  };
+
+  const handleStashUtilityAction = async (action: 'scan_nearest_chest' | 'stash_now') => {
+    setFeedback(null);
+    setStashBusy(true);
+    try {
+      const res = await api.stashAction(config.id, action);
+      onBotUpdated(res.bot);
+      if (res.bot.config.stash) {
+        setStash(structuredClone(res.bot.config.stash));
+      }
+      setFeedback({
+        type: 'ok',
+        text:
+          action === 'scan_nearest_chest'
+            ? 'Scanned & saved nearest chest coordinates!'
+            : 'Chest stash cycle completed.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Stash action failed.',
+      });
+    } finally {
+      setStashBusy(false);
+    }
+  };
+
   const tabs: Array<{ id: SettingsSubTab; label: string }> = [
     { id: 'schedule', label: 'Schedule & Timing' },
+    { id: 'cmd-schedule', label: 'Scheduled Commands' },
     { id: 'automation', label: 'Join & Chat' },
     { id: 'triggers', label: 'Triggers & Guard' },
     { id: 'gear', label: 'Gear & Nav' },
+    { id: 'farming-stash', label: 'Farming & Stash' },
+    { id: 'macros-death', label: 'Macros & Death' },
+    { id: 'activity', label: 'Player Activity' },
     { id: 'alerts', label: 'Discord Alerts' },
     { id: 'afk', label: 'Smart AFK' },
     { id: 'auth', label: 'Anti-Login & Auth' },
@@ -1108,6 +1405,287 @@ export function BotSettingsView({
                 </div>
               </section>
             </>
+          )}
+
+          {subTab === 'cmd-schedule' && (
+            <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Scheduled Command Runner ({scheduledCommands.length}/25)
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Execute any Minecraft command or chat message automatically at a daily clock time, repeating interval, or specific one-time date &amp; time.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={scheduledCommands.length >= 25}
+                  onClick={handleAddScheduledCommand}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Scheduled Command</span>
+                </button>
+              </div>
+
+              {scheduledCommands.length === 0 ? (
+                <div className="p-8 rounded-xl bg-[#0B0E11] border border-[#242B35] text-center space-y-2">
+                  <p className="text-sm font-medium text-slate-200">No scheduled commands yet</p>
+                  <p className="text-xs text-slate-500">
+                    Click &quot;Add Scheduled Command&quot; to automate /daily, /claim, /bal, or timed server announcements.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4 text-xs">
+                  {scheduledCommands.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1E242D]">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rule.enabled}
+                              onChange={(e) =>
+                                handleUpdateScheduledCommand(rule.id, { enabled: e.target.checked })
+                              }
+                              className="w-4 h-4 accent-emerald-500"
+                            />
+                            <span className="font-semibold text-slate-100">Active</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={rule.label}
+                            onChange={(e) =>
+                              handleUpdateScheduledCommand(rule.id, { label: e.target.value })
+                            }
+                            placeholder="Rule label (e.g. Daily Vote Claim)"
+                            className="px-2.5 py-1.5 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100 font-medium w-48"
+                          />
+                          {rule.lastRunAt && (
+                            <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                              Last run: {new Date(rule.lastRunAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={testingRuleId === rule.id || runtime.status !== 'online'}
+                            onClick={() => void handleTestScheduledCommandNow(rule.id)}
+                            title={
+                              runtime.status === 'online'
+                                ? 'Run saved rule immediately'
+                                : 'Bot must be online to run'
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#181D24] hover:bg-emerald-950/50 border border-[#242B35] text-emerald-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>{testingRuleId === rule.id ? 'Running...' : 'Run Now'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveScheduledCommand(rule.id)}
+                            className="p-1.5 rounded-lg bg-[#181D24] hover:bg-rose-950/60 border border-[#242B35] text-slate-400 hover:text-rose-300 cursor-pointer"
+                            title="Delete rule"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                        <label className="md:col-span-6 space-y-1">
+                          <span className="text-slate-400">Command or Chat Message</span>
+                          <input
+                            type="text"
+                            value={rule.command}
+                            onChange={(e) =>
+                              handleUpdateScheduledCommand(rule.id, { command: e.target.value })
+                            }
+                            placeholder="/claim or /say Server backup starting!"
+                            className="w-full px-3 py-2 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          />
+                        </label>
+
+                        <label className="md:col-span-3 space-y-1">
+                          <span className="text-slate-400">Timing Mode</span>
+                          <select
+                            value={rule.mode}
+                            onChange={(e) =>
+                              handleUpdateScheduledCommand(rule.id, {
+                                mode: e.target.value as ScheduledCommandRule['mode'],
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          >
+                            <option value="daily">Daily Clock Time</option>
+                            <option value="interval">Repeating Interval</option>
+                            <option value="once">One-Time Date &amp; Time</option>
+                          </select>
+                        </label>
+
+                        <label className="md:col-span-3 space-y-1">
+                          <span className="text-slate-400">If Bot Is Offline</span>
+                          <select
+                            value={rule.offlinePolicy}
+                            onChange={(e) =>
+                              handleUpdateScheduledCommand(rule.id, {
+                                offlinePolicy: e.target.value as ScheduledCommandRule['offlinePolicy'],
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                          >
+                            <option value="skip">Skip if offline</option>
+                            <option value="run_on_join_if_missed">Run on join if missed</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      {rule.mode === 'daily' && (
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                          <label className="md:col-span-3 space-y-1">
+                            <span className="text-slate-400">Run At (HH:MM)</span>
+                            <input
+                              type="time"
+                              value={rule.dailyTime}
+                              onChange={(e) =>
+                                handleUpdateScheduledCommand(rule.id, { dailyTime: e.target.value })
+                              }
+                              className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                            />
+                          </label>
+
+                          <label className="md:col-span-4 space-y-1">
+                            <span className="text-slate-400">Timezone</span>
+                            <select
+                              value={
+                                timezoneOptions.includes(rule.timezone)
+                                  ? rule.timezone
+                                  : timezoneOptions[0]
+                              }
+                              onChange={(e) =>
+                                handleUpdateScheduledCommand(rule.id, { timezone: e.target.value })
+                              }
+                              className="w-full px-3 py-2 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                            >
+                              {timezoneOptions.map((tz) => (
+                                <option key={tz} value={tz}>
+                                  {tz}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <div className="md:col-span-5 space-y-1">
+                            <span className="text-slate-400 block">Days of Week</span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {DAY_LABELS.map((day) => {
+                                const active = rule.daysOfWeek.includes(day.id);
+                                return (
+                                  <button
+                                    key={day.id}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextDays = active
+                                        ? rule.daysOfWeek.length > 1
+                                          ? rule.daysOfWeek.filter((d) => d !== day.id)
+                                          : rule.daysOfWeek
+                                        : [...rule.daysOfWeek, day.id].sort((a, b) => a - b);
+                                      handleUpdateScheduledCommand(rule.id, {
+                                        daysOfWeek: nextDays,
+                                      });
+                                    }}
+                                    className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                                      active
+                                        ? 'bg-emerald-950/50 border-emerald-500/50 text-emerald-300'
+                                        : 'bg-[#12161B] border-[#242B35] text-slate-400'
+                                    }`}
+                                  >
+                                    {day.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {rule.mode === 'interval' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <label className="space-y-1">
+                            <span className="text-slate-400">Repeat Every (minutes, 1–10080)</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10080}
+                              value={rule.intervalMinutes}
+                              onChange={(e) =>
+                                handleUpdateScheduledCommand(rule.id, {
+                                  intervalMinutes: Math.max(1, Number(e.target.value) || 60),
+                                })
+                              }
+                              className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {rule.mode === 'once' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <label className="space-y-1">
+                            <span className="text-slate-400">Execute Date &amp; Time</span>
+                            <input
+                              type="datetime-local"
+                              value={toDateTimeLocalValue(rule.runAt)}
+                              onChange={(e) =>
+                                handleUpdateScheduledCommand(rule.id, {
+                                  runAt: fromDateTimeLocalValue(e.target.value),
+                                })
+                              }
+                              className="w-full px-3 py-2 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {rule.offlinePolicy === 'run_on_join_if_missed' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                          <label className="space-y-1">
+                            <span className="text-slate-400">
+                              Missed Catch-Up Window (minutes, 5–1440)
+                            </span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={1440}
+                              value={rule.missedWindowMinutes}
+                              onChange={(e) =>
+                                handleUpdateScheduledCommand(rule.id, {
+                                  missedWindowMinutes: Math.max(
+                                    5,
+                                    Math.min(1440, Number(e.target.value) || 30)
+                                  ),
+                                })
+                              }
+                              className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
 
           {subTab === 'automation' && (
@@ -1759,6 +2337,768 @@ export function BotSettingsView({
             </>
           )}
 
+          {subTab === 'farming-stash' && (
+            <>
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="pb-4 border-b border-[#242B35]">
+                  <div className="flex items-center gap-2">
+                    <Fish className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Auto-Fish &amp; Mob Grinder / Attack Aura (Java)
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Automate AFK fishing rods and melee XP/mob farm swinging with configurable target filters.
+                  </p>
+                </div>
+
+                {config.edition !== 'java' && (
+                  <div className="p-3 rounded-lg bg-[#0B0E11] border border-[#242B35] flex items-start gap-2 text-xs text-amber-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      Auto-Fish, Mob Grinder, and Chest Stash rely on Java Edition world/container packets.
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  className={`grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs ${
+                    config.edition !== 'java' ? 'opacity-50 pointer-events-none' : ''
+                  }`}
+                >
+                  {/* Auto-Fish */}
+                  <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Fish className="w-4 h-4 text-sky-400" />
+                        <span className="text-sm font-semibold text-slate-100">Auto-Fish Loop</span>
+                      </div>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={farming.autoFish.enabled}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              autoFish: { ...farming.autoFish, enabled: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-emerald-500"
+                        />
+                        <span className="text-slate-200">Enabled</span>
+                      </label>
+                    </div>
+
+                    <div className="space-y-3">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="text-slate-300">Auto-Equip Fishing Rod from Backpack</span>
+                        <input
+                          type="checkbox"
+                          checked={farming.autoFish.autoEquipRod}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              autoFish: { ...farming.autoFish, autoEquipRod: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-emerald-500"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="text-slate-300">Pause Fishing When Inventory Full</span>
+                        <input
+                          type="checkbox"
+                          checked={farming.autoFish.stopWhenInventoryFull}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              autoFish: {
+                                ...farming.autoFish,
+                                stopWhenInventoryFull: e.target.checked,
+                              },
+                            })
+                          }
+                          className="w-4 h-4 accent-emerald-500"
+                        />
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="text-slate-400">Reel Timeout (seconds, 10–120)</span>
+                        <input
+                          type="number"
+                          min={10}
+                          max={120}
+                          value={farming.autoFish.reelTimeoutSec}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              autoFish: {
+                                ...farming.autoFish,
+                                reelTimeoutSec: Math.max(10, Math.min(120, Number(e.target.value) || 40)),
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Mob Grinder */}
+                  <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Swords className="w-4 h-4 text-rose-400" />
+                        <span className="text-sm font-semibold text-slate-100">
+                          Mob Grinder / Attack Aura
+                        </span>
+                      </div>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={farming.mobGrinder.enabled}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              mobGrinder: { ...farming.mobGrinder, enabled: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-emerald-500"
+                        />
+                        <span className="text-slate-200">Enabled</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Target Filter</span>
+                        <select
+                          value={farming.mobGrinder.targetMode}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              mobGrinder: {
+                                ...farming.mobGrinder,
+                                targetMode: e.target.value as FarmingConfig['mobGrinder']['targetMode'],
+                              },
+                            })
+                          }
+                          className="w-full px-2.5 py-2 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        >
+                          <option value="hostile">Hostile Mobs</option>
+                          <option value="all_mobs">All Mobs</option>
+                          <option value="whitelist">Whitelist Only</option>
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Reach (2–10m)</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={10}
+                          step={0.5}
+                          value={farming.mobGrinder.radiusBlocks}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              mobGrinder: {
+                                ...farming.mobGrinder,
+                                radiusBlocks: Math.max(2, Math.min(10, Number(e.target.value) || 4.5)),
+                              },
+                            })
+                          }
+                          className="w-full px-2.5 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Interval (ms)</span>
+                        <input
+                          type="number"
+                          min={350}
+                          max={5000}
+                          step={50}
+                          value={farming.mobGrinder.attackIntervalMs}
+                          onChange={(e) =>
+                            setFarming({
+                              ...farming,
+                              mobGrinder: {
+                                ...farming.mobGrinder,
+                                attackIntervalMs: Math.max(
+                                  350,
+                                  Math.min(5000, Number(e.target.value) || 950)
+                                ),
+                              },
+                            })
+                          }
+                          className="w-full px-2.5 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-slate-300">Auto-Equip Best Sword / Axe</span>
+                      <input
+                        type="checkbox"
+                        checked={farming.mobGrinder.useSwordSlot}
+                        onChange={(e) =>
+                          setFarming({
+                            ...farming,
+                            mobGrinder: { ...farming.mobGrinder, useSwordSlot: e.target.checked },
+                          })
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                    </label>
+
+                    {farming.mobGrinder.targetMode === 'whitelist' && (
+                      <label className="block space-y-1">
+                        <span className="text-slate-400">
+                          Mob Whitelist IDs (comma separated)
+                        </span>
+                        <input
+                          type="text"
+                          value={grindWhitelistInput}
+                          onChange={(e) => setGrindWhitelistInput(e.target.value)}
+                          placeholder="zombie, skeleton, spider, enderman"
+                          className="w-full px-3 py-2 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Auto-Chest Deposit / Stash */}
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Archive className="w-4 h-4 text-emerald-400" />
+                      <h2 className="text-base font-semibold text-slate-50">
+                        Auto-Chest Deposit / Stash (Java)
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Walks to a designated chest when backpack slots run low, deposits loot while keeping essential tools &amp; food, and returns to Home Anchor.
+                    </p>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={stash.enabled}
+                      onChange={(e) => setStash({ ...stash, enabled: e.target.checked })}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>Enable Auto-Stash</span>
+                  </label>
+                </div>
+
+                <div
+                  className={`space-y-4 text-xs ${
+                    config.edition !== 'java' ? 'opacity-50 pointer-events-none' : ''
+                  }`}
+                >
+                  <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium text-slate-100">Stash Chest Coordinates</div>
+                        <div className="font-mono tabular-nums text-slate-400 mt-0.5">
+                          {stash.chestPos
+                            ? `X=${stash.chestPos.x}, Y=${stash.chestPos.y}, Z=${stash.chestPos.z}`
+                            : 'Not set yet'}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={stashBusy || runtime.status !== 'online'}
+                          onClick={() => void handleStashUtilityAction('scan_nearest_chest')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D24] hover:bg-[#1F2630] border border-[#242B35] text-sky-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                          <span>Scan Nearby Chest</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={stashBusy || runtime.status !== 'online' || !stash.chestPos}
+                          onClick={() => void handleStashUtilityAction('stash_now')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D24] hover:bg-emerald-950/50 border border-[#242B35] text-emerald-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          <span>Stash Now</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3">
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Chest X</span>
+                        <input
+                          type="number"
+                          value={stash.chestPos?.x ?? ''}
+                          placeholder="0"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) {
+                              setStash({ ...stash, chestPos: null });
+                              return;
+                            }
+                            setStash({
+                              ...stash,
+                              chestPos: {
+                                x: Number(val),
+                                y: stash.chestPos?.y ?? 64,
+                                z: stash.chestPos?.z ?? 0,
+                              },
+                            });
+                          }}
+                          className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Chest Y</span>
+                        <input
+                          type="number"
+                          value={stash.chestPos?.y ?? ''}
+                          placeholder="64"
+                          onChange={(e) =>
+                            setStash({
+                              ...stash,
+                              chestPos: {
+                                x: stash.chestPos?.x ?? 0,
+                                y: Number(e.target.value),
+                                z: stash.chestPos?.z ?? 0,
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-slate-400">Chest Z</span>
+                        <input
+                          type="number"
+                          value={stash.chestPos?.z ?? ''}
+                          placeholder="0"
+                          onChange={(e) =>
+                            setStash({
+                              ...stash,
+                              chestPos: {
+                                x: stash.chestPos?.x ?? 0,
+                                y: stash.chestPos?.y ?? 64,
+                                z: Number(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">
+                        Trigger Stash When Free Slots &le; (1–30)
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={stash.minFreeSlotsTrigger}
+                        onChange={(e) =>
+                          setStash({
+                            ...stash,
+                            minFreeSlotsTrigger: Math.max(1, Math.min(30, Number(e.target.value) || 3)),
+                          })
+                        }
+                        className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                      />
+                    </label>
+
+                    <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-slate-200">Return to Home Anchor After Stashing</span>
+                      <input
+                        type="checkbox"
+                        checked={stash.returnToAnchorAfter}
+                        onChange={(e) =>
+                          setStash({ ...stash, returnToAnchorAfter: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-slate-300 font-medium">
+                      Protected Keep Items (never deposited, comma separated)
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={stashKeepItemsInput}
+                      onChange={(e) => setStashKeepItemsInput(e.target.value)}
+                      placeholder="fishing_rod, diamond_sword, cooked_beef, golden_apple, totem_of_undying"
+                      className="w-full px-3 py-2 font-mono bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                    />
+                  </label>
+                </div>
+              </section>
+            </>
+          )}
+
+          {subTab === 'macros-death' && (
+            <>
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-emerald-400" />
+                      <h2 className="text-base font-semibold text-slate-50">
+                        Command Macros ({macros.length}/20)
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Bundle ordered commands with step delays. Pin macros to the Live Console quick bar or auto-run them after death/respawn.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={macros.length >= 20}
+                    onClick={handleAddMacro}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Macro</span>
+                  </button>
+                </div>
+
+                {macros.length === 0 ? (
+                  <div className="p-8 rounded-xl bg-[#0B0E11] border border-[#242B35] text-center space-y-2">
+                    <p className="text-sm font-medium text-slate-200">No command macros saved</p>
+                    <p className="text-xs text-slate-500">
+                      Create one-click multi-step sequences such as switching servers, teleporting to farms, or re-gearing.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4 text-xs">
+                    {macros.map((macro) => (
+                      <div
+                        key={macro.id}
+                        className="p-4 rounded-xl bg-[#0B0E11] border border-[#242B35] space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1E242D]">
+                          <input
+                            type="text"
+                            value={macro.name}
+                            onChange={(e) => handleUpdateMacro(macro.id, { name: e.target.value })}
+                            placeholder="Macro Name"
+                            className="px-3 py-1.5 bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100 font-semibold w-52"
+                          />
+
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={macro.showInConsoleBar}
+                                onChange={(e) =>
+                                  handleUpdateMacro(macro.id, {
+                                    showInConsoleBar: e.target.checked,
+                                  })
+                                }
+                                className="accent-emerald-500"
+                              />
+                              <span className="text-slate-300">Show in Console</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={macro.runOnDeath}
+                                onChange={(e) =>
+                                  handleUpdateMacro(macro.id, { runOnDeath: e.target.checked })
+                                }
+                                className="accent-emerald-500"
+                              />
+                              <span className="text-slate-300">Run on Death</span>
+                            </label>
+                            <button
+                              type="button"
+                              disabled={testingMacroId === macro.id || runtime.status !== 'online'}
+                              onClick={() => void handleTestMacroNow(macro.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#181D24] hover:bg-emerald-950/50 border border-[#242B35] text-emerald-300 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>{testingMacroId === macro.id ? 'Running...' : 'Test'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMacro(macro.id)}
+                              className="p-1.5 rounded-lg bg-[#181D24] hover:bg-rose-950/60 border border-[#242B35] text-slate-400 hover:text-rose-300 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {macro.steps.map((step, sIdx) => (
+                            <div key={sIdx} className="flex items-center gap-2">
+                              <span className="font-mono text-slate-500 w-5">#{sIdx + 1}</span>
+                              <input
+                                type="text"
+                                value={step.command}
+                                onChange={(e) =>
+                                  handleUpdateMacro(macro.id, {
+                                    steps: macro.steps.map((s, i) =>
+                                      i === sIdx ? { ...s, command: e.target.value } : s
+                                    ),
+                                  })
+                                }
+                                placeholder="/command or chat message"
+                                className="flex-1 px-2.5 py-1.5 font-mono bg-[#12161B] border border-[#242B35] rounded-lg text-slate-100"
+                              />
+                              <input
+                                type="number"
+                                min={250}
+                                max={30000}
+                                step={100}
+                                value={step.delayAfterMs}
+                                onChange={(e) =>
+                                  handleUpdateMacro(macro.id, {
+                                    steps: macro.steps.map((s, i) =>
+                                      i === sIdx
+                                        ? { ...s, delayAfterMs: Number(e.target.value) }
+                                        : s
+                                    ),
+                                  })
+                                }
+                                className="w-20 px-2 py-1.5 font-mono tabular-nums bg-[#12161B] border border-[#242B35] rounded-lg text-slate-200"
+                              />
+                              <span className="text-[10px] text-slate-500">ms</span>
+                              <button
+                                type="button"
+                                disabled={macro.steps.length <= 1}
+                                onClick={() =>
+                                  handleUpdateMacro(macro.id, {
+                                    steps: macro.steps.filter((_, i) => i !== sIdx),
+                                  })
+                                }
+                                className="p-1 text-slate-500 hover:text-rose-300 disabled:opacity-30 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+
+                          {macro.steps.length < 12 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateMacro(macro.id, {
+                                  steps: [...macro.steps, { command: '', delayAfterMs: 1000 }],
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#12161B] hover:bg-[#181D24] border border-[#242B35] text-slate-300 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add Step</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Death Location Recovery */}
+              <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="pb-4 border-b border-[#242B35]">
+                  <div className="flex items-center gap-2">
+                    <Skull className="w-4 h-4 text-rose-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Death-Location Waypoint &amp; Post-Death Recovery
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Records exact X/Y/Z and dimension whenever the bot dies, optionally fires Discord alerts, runs /back, or pathfinds back (Java).
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-200">Auto-Record Death Coordinates</span>
+                    <input
+                      type="checkbox"
+                      checked={deathRecovery.autoRecordDeath}
+                      onChange={(e) =>
+                        setDeathRecovery({ ...deathRecovery, autoRecordDeath: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-200">Send Discord Alert on Death</span>
+                    <input
+                      type="checkbox"
+                      checked={deathRecovery.notifyDiscord}
+                      onChange={(e) =>
+                        setDeathRecovery({ ...deathRecovery, notifyDiscord: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-200">Auto-Run /back Command on Respawn</span>
+                    <input
+                      type="checkbox"
+                      checked={deathRecovery.autoRunBackCommand}
+                      onChange={(e) =>
+                        setDeathRecovery({
+                          ...deathRecovery,
+                          autoRunBackCommand: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-200">Auto Walk-Back to Death Coords (Java)</span>
+                    <input
+                      type="checkbox"
+                      checked={deathRecovery.autoWalkBack}
+                      onChange={(e) =>
+                        setDeathRecovery({ ...deathRecovery, autoWalkBack: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-slate-400">Respawn Back Command</span>
+                    <input
+                      type="text"
+                      value={deathRecovery.backCommand}
+                      onChange={(e) =>
+                        setDeathRecovery({ ...deathRecovery, backCommand: e.target.value })
+                      }
+                      placeholder="/back"
+                      className="w-full px-3 py-2 font-mono bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-slate-400">Post-Respawn Recovery Delay (ms)</span>
+                    <input
+                      type="number"
+                      min={500}
+                      max={30000}
+                      step={250}
+                      value={deathRecovery.deathDelayMs}
+                      onChange={(e) =>
+                        setDeathRecovery({
+                          ...deathRecovery,
+                          deathDelayMs: Math.max(
+                            500,
+                            Math.min(30000, Number(e.target.value) || 2500)
+                          ),
+                        })
+                      }
+                      className="w-full px-3 py-2 font-mono tabular-nums bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100"
+                    />
+                  </label>
+                </div>
+              </section>
+            </>
+          )}
+
+          {subTab === 'activity' && (
+            <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-base font-semibold text-slate-50">
+                      Player Join/Leave Tracker &amp; Watchlist
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Tracks server join/leave history, session durations, and alerts Discord when watched players or admins log in.
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={playerActivity.enabled}
+                    onChange={(e) =>
+                      setPlayerActivity({ ...playerActivity, enabled: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-emerald-500"
+                  />
+                  <span>Enable Tracker</span>
+                </label>
+              </div>
+
+              <div className={`space-y-4 text-xs ${!playerActivity.enabled ? 'opacity-50 pointer-events-none' : ''}`}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-200">Log Player Joins &amp; Leaves in Console</span>
+                    <input
+                      type="checkbox"
+                      checked={playerActivity.logJoinsInConsole}
+                      onChange={(e) =>
+                        setPlayerActivity({
+                          ...playerActivity,
+                          logJoinsInConsole: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#242B35] flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-slate-200">Discord Alert When Watched Player Joins</span>
+                    <input
+                      type="checkbox"
+                      checked={playerActivity.notifyDiscordOnWatch}
+                      onChange={(e) =>
+                        setPlayerActivity({
+                          ...playerActivity,
+                          notifyDiscordOnWatch: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1.5">
+                  <span className="text-slate-300 font-medium">
+                    Watched Player Usernames (comma or newline separated, max 50)
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={watchedPlayersInput}
+                    onChange={(e) => setWatchedPlayersInput(e.target.value)}
+                    placeholder="AdminName, Friend123, ModeratorX"
+                    className="w-full px-3 py-2 font-mono bg-[#0B0E11] border border-[#242B35] rounded-lg text-slate-100 placeholder:text-slate-600"
+                  />
+                </label>
+              </div>
+            </section>
+          )}
+
           {subTab === 'alerts' && (
             <section className="bg-[#12161B] border border-[#242B35] rounded-xl p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#242B35]">
@@ -1805,6 +3145,8 @@ export function BotSettingsView({
                       ['onMsAuth', 'Microsoft Device Code Prompt'],
                       ['onPlayerNear', 'Unknown Player Nearby'],
                       ['onMention', 'In-Game Whisper / Name Mention'],
+                      ['onDeath', 'Bot Died In-Game'],
+                      ['onWatchedPlayer', 'Watched Player Joined'],
                     ] as const
                   ).map(([key, label]) => (
                     <label
@@ -1814,7 +3156,7 @@ export function BotSettingsView({
                       <span className="text-slate-200">{label}</span>
                       <input
                         type="checkbox"
-                        checked={alerts[key]}
+                        checked={Boolean(alerts[key])}
                         onChange={(e) => setAlerts({ ...alerts, [key]: e.target.checked })}
                         className="w-4 h-4 accent-emerald-500 shrink-0"
                       />

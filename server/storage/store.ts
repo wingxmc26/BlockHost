@@ -8,13 +8,19 @@ import {
   DEFAULT_AUTO_CYCLE_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
   DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_DEATH_RECOVERY_CONFIG,
+  DEFAULT_FARMING_CONFIG,
   DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PLAYER_ACTIVITY_CONFIG,
   DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_RECONNECT_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
+  DEFAULT_STASH_CONFIG,
   type BotConfig,
+  type DeathRecord,
+  type PlayerActivityEvent,
   type UserPreferences,
 } from '../../src/shared/types.ts';
 
@@ -24,6 +30,8 @@ export interface StoredData {
   inGameSecrets: Record<string, string>;
   globalDiscordWebhook?: string;
   botDiscordWebhooks?: Record<string, string>;
+  playerActivityByBot?: Record<string, PlayerActivityEvent[]>;
+  lastDeathByBot?: Record<string, DeathRecord>;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -44,6 +52,8 @@ class PersistentStore {
     inGameSecrets: {},
     globalDiscordWebhook: '',
     botDiscordWebhooks: {},
+    playerActivityByBot: {},
+    lastDeathByBot: {},
   };
 
   constructor() {
@@ -144,10 +154,43 @@ class PersistentStore {
                   ...(b.alerts ?? {}),
                   hasCustomWebhook: Boolean(rawBotWebhooks[b.id]),
                 },
+                scheduledCommands: Array.isArray(b.scheduledCommands) ? b.scheduledCommands : [],
+                farming: {
+                  autoFish: {
+                    ...DEFAULT_FARMING_CONFIG.autoFish,
+                    ...(b.farming?.autoFish ?? {}),
+                  },
+                  mobGrinder: {
+                    ...DEFAULT_FARMING_CONFIG.mobGrinder,
+                    ...(b.farming?.mobGrinder ?? {}),
+                  },
+                },
+                stash: {
+                  ...structuredClone(DEFAULT_STASH_CONFIG),
+                  ...(b.stash ?? {}),
+                },
+                macros: Array.isArray(b.macros) ? b.macros : [],
+                deathRecovery: {
+                  ...DEFAULT_DEATH_RECOVERY_CONFIG,
+                  ...(b.deathRecovery ?? {}),
+                },
+                playerActivity: {
+                  ...structuredClone(DEFAULT_PLAYER_ACTIVITY_CONFIG),
+                  ...(b.playerActivity ?? {}),
+                },
                 alwaysOn,
               };
             })
           : [];
+
+        const rawPlayerActivity =
+          parsed.playerActivityByBot && typeof parsed.playerActivityByBot === 'object'
+            ? (parsed.playerActivityByBot as Record<string, PlayerActivityEvent[]>)
+            : {};
+        const rawLastDeath =
+          parsed.lastDeathByBot && typeof parsed.lastDeathByBot === 'object'
+            ? (parsed.lastDeathByBot as Record<string, DeathRecord>)
+            : {};
 
         this.state = {
           bots: normalizedBots,
@@ -155,6 +198,8 @@ class PersistentStore {
           inGameSecrets: { ...rawSecrets },
           globalDiscordWebhook: rawGlobalWebhook,
           botDiscordWebhooks: { ...rawBotWebhooks },
+          playerActivityByBot: { ...rawPlayerActivity },
+          lastDeathByBot: { ...rawLastDeath },
         };
 
         if (hadMigration) {
@@ -214,11 +259,45 @@ class PersistentStore {
     if (this.state.botDiscordWebhooks) {
       delete this.state.botDiscordWebhooks[botId];
     }
+    if (this.state.playerActivityByBot) {
+      delete this.state.playerActivityByBot[botId];
+    }
+    if (this.state.lastDeathByBot) {
+      delete this.state.lastDeathByBot[botId];
+    }
     if (this.state.bots.length !== before) {
       await this.scheduleFlush();
       return true;
     }
     return false;
+  }
+
+  public getPlayerActivity(botId: string): PlayerActivityEvent[] {
+    return this.state.playerActivityByBot?.[botId] ?? [];
+  }
+
+  public async savePlayerActivity(botId: string, events: PlayerActivityEvent[]): Promise<void> {
+    if (!this.state.playerActivityByBot) {
+      this.state.playerActivityByBot = {};
+    }
+    this.state.playerActivityByBot[botId] = events.slice(-250);
+    await this.scheduleFlush();
+  }
+
+  public getLastDeath(botId: string): DeathRecord | null {
+    return this.state.lastDeathByBot?.[botId] ?? null;
+  }
+
+  public async saveLastDeath(botId: string, record: DeathRecord | null): Promise<void> {
+    if (!this.state.lastDeathByBot) {
+      this.state.lastDeathByBot = {};
+    }
+    if (record) {
+      this.state.lastDeathByBot[botId] = record;
+    } else {
+      delete this.state.lastDeathByBot[botId];
+    }
+    await this.scheduleFlush();
   }
 
   public getInGamePassword(botId: string): string | null {

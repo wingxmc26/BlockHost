@@ -11,16 +11,22 @@ import {
   DEFAULT_AUTO_CYCLE_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
   DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_DEATH_RECOVERY_CONFIG,
+  DEFAULT_FARMING_CONFIG,
   DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PLAYER_ACTIVITY_CONFIG,
   DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_RECONNECT_CONFIG,
   DEFAULT_SAFETY_CONFIG,
   DEFAULT_SCHEDULE_CONFIG,
+  DEFAULT_STASH_CONFIG,
   type BotConfig,
   type BotView,
   type ConsoleLogEntry,
+  type FleetBroadcastResultItem,
   type InGameAuthCommandFormat,
+  type MacroStep,
 } from '../../src/shared/types.ts';
 
 export class BotManager extends EventEmitter {
@@ -133,6 +139,12 @@ export class BotManager extends EventEmitter {
     proximityGuard?: BotConfig['proximityGuard'];
     gearNav?: BotConfig['gearNav'];
     alerts?: Omit<BotConfig['alerts'], 'hasCustomWebhook'> & { hasCustomWebhook?: boolean };
+    scheduledCommands?: BotConfig['scheduledCommands'];
+    farming?: BotConfig['farming'];
+    stash?: BotConfig['stash'];
+    macros?: BotConfig['macros'];
+    deathRecovery?: BotConfig['deathRecovery'];
+    playerActivity?: BotConfig['playerActivity'];
     alwaysOn?: boolean;
   }): Promise<BotView> {
     if (this.sessions.size >= env.maxGlobalBots) {
@@ -198,6 +210,22 @@ export class BotManager extends EventEmitter {
             hasCustomWebhook: false,
           }
         : structuredClone(DEFAULT_ALERT_CONFIG),
+      scheduledCommands: input.scheduledCommands
+        ? structuredClone(input.scheduledCommands)
+        : [],
+      farming: input.farming
+        ? structuredClone(input.farming)
+        : structuredClone(DEFAULT_FARMING_CONFIG),
+      stash: input.stash
+        ? structuredClone(input.stash)
+        : structuredClone(DEFAULT_STASH_CONFIG),
+      macros: input.macros ? structuredClone(input.macros) : [],
+      deathRecovery: input.deathRecovery
+        ? structuredClone(input.deathRecovery)
+        : structuredClone(DEFAULT_DEATH_RECOVERY_CONFIG),
+      playerActivity: input.playerActivity
+        ? structuredClone(input.playerActivity)
+        : structuredClone(DEFAULT_PLAYER_ACTIVITY_CONFIG),
       alwaysOn:
         typeof input.alwaysOn === 'boolean'
           ? input.alwaysOn
@@ -239,6 +267,12 @@ export class BotManager extends EventEmitter {
         | 'chatAutomation'
         | 'proximityGuard'
         | 'gearNav'
+        | 'scheduledCommands'
+        | 'farming'
+        | 'stash'
+        | 'macros'
+        | 'deathRecovery'
+        | 'playerActivity'
         | 'alwaysOn'
       > & {
         inGameAuth?: Omit<BotConfig['inGameAuth'], 'hasPassword'> & { hasPassword?: boolean };
@@ -306,6 +340,22 @@ export class BotManager extends EventEmitter {
         ? structuredClone(patch.gearNav)
         : current.gearNav ?? structuredClone(DEFAULT_GEAR_NAV_CONFIG),
       alerts: nextAlerts,
+      scheduledCommands: patch.scheduledCommands
+        ? structuredClone(patch.scheduledCommands)
+        : current.scheduledCommands ?? [],
+      farming: patch.farming
+        ? structuredClone(patch.farming)
+        : current.farming ?? structuredClone(DEFAULT_FARMING_CONFIG),
+      stash: patch.stash
+        ? structuredClone(patch.stash)
+        : current.stash ?? structuredClone(DEFAULT_STASH_CONFIG),
+      macros: patch.macros ? structuredClone(patch.macros) : current.macros ?? [],
+      deathRecovery: patch.deathRecovery
+        ? structuredClone(patch.deathRecovery)
+        : current.deathRecovery ?? structuredClone(DEFAULT_DEATH_RECOVERY_CONFIG),
+      playerActivity: patch.playerActivity
+        ? structuredClone(patch.playerActivity)
+        : current.playerActivity ?? structuredClone(DEFAULT_PLAYER_ACTIVITY_CONFIG),
       alwaysOn: patch.alwaysOn !== undefined ? patch.alwaysOn : current.alwaysOn ?? true,
       updatedAt: new Date().toISOString(),
     };
@@ -469,6 +519,16 @@ export class BotManager extends EventEmitter {
         ...(source.alerts ?? DEFAULT_ALERT_CONFIG),
         hasCustomWebhook: false,
       },
+      scheduledCommands: (source.scheduledCommands ?? []).map((rule) => ({
+        ...structuredClone(rule),
+        lastRunAt: null,
+        lastWindowKey: null,
+      })),
+      farming: source.farming ?? structuredClone(DEFAULT_FARMING_CONFIG),
+      stash: source.stash ?? structuredClone(DEFAULT_STASH_CONFIG),
+      macros: source.macros ?? [],
+      deathRecovery: source.deathRecovery ?? structuredClone(DEFAULT_DEATH_RECOVERY_CONFIG),
+      playerActivity: source.playerActivity ?? structuredClone(DEFAULT_PLAYER_ACTIVITY_CONFIG),
       alwaysOn: source.alwaysOn ?? true,
     });
   }
@@ -521,6 +581,132 @@ export class BotManager extends EventEmitter {
     const session = this.getBot(botId);
     await session.performInventoryAction(payload);
     return session.getView();
+  }
+
+  public runScheduledCommandNow(botId: string, ruleId: string): BotView {
+    const session = this.getBot(botId);
+    session.runScheduledCommandNow(ruleId);
+    return session.getView();
+  }
+
+  public runMacro(botId: string, macroId: string): BotView {
+    const session = this.getBot(botId);
+    session.runMacroById(macroId);
+    return session.getView();
+  }
+
+  public async stashAction(
+    botId: string,
+    action: 'stash_now' | 'scan_nearest_chest'
+  ): Promise<BotView> {
+    const session = this.getBot(botId);
+    await session.performStashAction(action);
+    return session.getView();
+  }
+
+  public async deathRecoveryAction(
+    botId: string,
+    action: 'walk_back' | 'run_back_command' | 'clear'
+  ): Promise<BotView> {
+    const session = this.getBot(botId);
+    await session.performDeathRecoveryAction(action);
+    return session.getView();
+  }
+
+  public broadcastFleet(payload: {
+    botIds: string[];
+    mode: 'command' | 'macro';
+    command?: string;
+    macroName?: string;
+    steps?: MacroStep[];
+    staggerMs: number;
+  }): FleetBroadcastResultItem[] {
+    if (payload.mode === 'command' && !payload.command?.trim()) {
+      throw new Error('Command text is required for fleet command broadcast.');
+    }
+    if (payload.mode === 'macro' && (!payload.steps || payload.steps.length === 0)) {
+      throw new Error('At least one macro step is required for fleet macro broadcast.');
+    }
+
+    const uniqueBotIds = Array.from(new Set(payload.botIds));
+    const stagger = Math.max(200, Math.min(15000, payload.staggerMs));
+    const results: FleetBroadcastResultItem[] = [];
+    let dispatchIndex = 0;
+
+    for (const botId of uniqueBotIds) {
+      const session = this.sessions.get(botId);
+      if (!session) {
+        results.push({
+          botId,
+          botName: botId,
+          status: 'error',
+          detail: 'Bot not found.',
+        });
+        continue;
+      }
+
+      const name = session.getConfig().name;
+      if (session.getStatus() !== 'online') {
+        results.push({
+          botId,
+          botName: name,
+          status: 'skipped_offline',
+          detail: `Skipped (bot is ${session.getStatus()}).`,
+        });
+        continue;
+      }
+
+      const delayMs = dispatchIndex * stagger;
+      dispatchIndex += 1;
+
+      const execute = () => {
+        try {
+          if (session.getStatus() !== 'online') return;
+          if (payload.mode === 'command' && payload.command) {
+            session.sendChat(payload.command.trim());
+          } else if (payload.mode === 'macro' && payload.steps) {
+            session.runMacro({
+              name: payload.macroName?.trim() || 'Fleet Sync Macro',
+              steps: payload.steps,
+            });
+          }
+        } catch {
+          // transient send failures already logged inside session
+        }
+      };
+
+      if (delayMs === 0) {
+        try {
+          execute();
+          results.push({
+            botId,
+            botName: name,
+            status: 'dispatched',
+            detail:
+              payload.mode === 'command'
+                ? `Sent "${payload.command?.trim()}"`
+                : `Started macro (${payload.steps?.length ?? 0} steps)`,
+          });
+        } catch (err) {
+          results.push({
+            botId,
+            botName: name,
+            status: 'error',
+            detail: err instanceof Error ? err.message : 'Failed to dispatch.',
+          });
+        }
+      } else {
+        setTimeout(execute, delayMs);
+        results.push({
+          botId,
+          botName: name,
+          status: 'queued',
+          detail: `Queued (+${(delayMs / 1000).toFixed(1)}s stagger)`,
+        });
+      }
+    }
+
+    return results;
   }
 
   public sendChat(botId: string, message: string): void {

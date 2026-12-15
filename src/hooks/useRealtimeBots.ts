@@ -101,6 +101,13 @@ export function useRealtimeBots(selectedConsoleBotId: string | null) {
                           radar: msg.radar,
                           inventory: msg.inventory,
                           navigation: msg.navigation,
+                          ...(msg.onlinePlayers !== undefined
+                            ? { onlinePlayers: msg.onlinePlayers }
+                            : {}),
+                          ...(msg.lastDeath !== undefined ? { lastDeath: msg.lastDeath } : {}),
+                          ...(msg.farmingActive !== undefined
+                            ? { farmingActive: msg.farmingActive }
+                            : {}),
                         },
                       }
                     : b

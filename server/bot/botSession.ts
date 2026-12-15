@@ -17,27 +17,36 @@ import {
   detectServerAuthSignal,
   maskAuthCommand,
 } from './inGameAuthHelper.ts';
-import { evaluateSchedule } from './scheduleHelper.ts';
+import { evaluateSchedule, evaluateScheduledCommand } from './scheduleHelper.ts';
 import {
   DEFAULT_ALERT_CONFIG,
   DEFAULT_AUTOMATION_CONFIG,
   DEFAULT_CHAT_AUTOMATION_CONFIG,
+  DEFAULT_DEATH_RECOVERY_CONFIG,
+  DEFAULT_FARMING_CONFIG,
   DEFAULT_GEAR_NAV_CONFIG,
   DEFAULT_IN_GAME_AUTH_CONFIG,
+  DEFAULT_PLAYER_ACTIVITY_CONFIG,
   DEFAULT_PROXIMITY_GUARD_CONFIG,
   DEFAULT_SAFETY_CONFIG,
+  DEFAULT_STASH_CONFIG,
   type BotConfig,
   type BotRuntimeState,
   type BotStatus,
   type BotView,
   type ConsoleLogEntry,
+  type DeathRecord,
+  type FarmingRuntimeStatus,
   type InGameAuthCommandFormat,
   type InGameAuthPhase,
   type InGameAuthPrompt,
   type InventorySnapshot,
   type LogLevel,
+  type MacroStep,
   type MsAuthPrompt,
   type NavigationState,
+  type OnlinePlayerEntry,
+  type PlayerActivityEvent,
   type RadarSnapshot,
 } from '../../src/shared/types.ts';
 
@@ -51,6 +60,9 @@ interface SessionHooks {
     radar: RadarSnapshot | null;
     inventory: InventorySnapshot | null;
     navigation: NavigationState;
+    onlinePlayers?: OnlinePlayerEntry[];
+    lastDeath?: DeathRecord | null;
+    farmingActive?: FarmingRuntimeStatus;
   }) => void;
   onLog: (entry: ConsoleLogEntry) => void;
   onLogsCleared: (botId: string) => void;
@@ -123,16 +135,30 @@ export class BotSession {
   private latestNavigation: NavigationState = { mode: 'idle', targetLabel: null };
   private logs: ConsoleLogEntry[] = [];
 
+  private scheduledCmdInterval: ReturnType<typeof setInterval> | null = null;
+  private macroTimers: ReturnType<typeof setTimeout>[] = [];
+  private onlinePlayersMap = new Map<string, { playerName: string; joinedAt: string }>();
+  private playerActivity: PlayerActivityEvent[] = [];
+  private lastDeath: DeathRecord | null = null;
+  private pendingDeathRecovery = false;
+  private worldTaskActive: 'idle' | 'fish' | 'grind' | 'stash' | 'death_recovery' = 'idle';
+  private lastGrindAttackMs = 0;
+  private lastStashAttemptMs = 0;
+  private seedPlayersTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(config: BotConfig, hooks: SessionHooks) {
     this.config = config;
     this.hooks = hooks;
     this.lastActivityAt = config.lastActiveAt;
+    this.playerActivity = store.getPlayerActivity(config.id);
+    this.lastDeath = store.getLastDeath(config.id);
     this.afkController = new AfkController(
       config.afk,
       () => this.adapter,
       (level, message) => this.appendLog(level, message)
     );
     this.syncScheduleWatcher();
+    this.syncScheduledCommandWatcher();
   }
 
   public getConfig(): BotConfig {
@@ -146,12 +172,15 @@ export class BotSession {
   public markDeleted(): void {
     this.deleted = true;
     this.stopScheduleWatcher();
+    this.stopScheduledCommandWatcher();
     this.performImmediateStop('Bot deleted');
   }
 
   public updateConfig(next: BotConfig): void {
     const scheduleChanged =
       JSON.stringify(this.config.schedule) !== JSON.stringify(next.schedule);
+    const scheduledCommandsChanged =
+      JSON.stringify(this.config.scheduledCommands) !== JSON.stringify(next.scheduledCommands);
     const autoCycleChanged =
       JSON.stringify(this.config.autoCycle) !== JSON.stringify(next.autoCycle);
     const automationChanged =
@@ -170,6 +199,10 @@ export class BotSession {
       this.triggeredScheduleKeys.clear();
       this.completedOnceStopKeys.clear();
       this.syncScheduleWatcher();
+    }
+
+    if (scheduledCommandsChanged) {
+      this.syncScheduledCommandWatcher();
     }
 
     if (autoCycleChanged && this.status === 'online') {
@@ -224,6 +257,14 @@ export class BotSession {
       radar: this.latestRadar,
       inventory: this.latestInventory,
       navigation: this.latestNavigation,
+      onlinePlayers: Array.from(this.onlinePlayersMap.values()),
+      playerActivity: this.playerActivity,
+      lastDeath: this.lastDeath,
+      farmingActive: {
+        fishing: this.worldTaskActive === 'fish' || Boolean(this.config.farming?.autoFish?.enabled && this.status === 'online'),
+        grinding: Boolean(this.config.farming?.mobGrinder?.enabled && this.status === 'online'),
+        stashing: this.worldTaskActive === 'stash',
+      },
     };
 
     return {
@@ -371,6 +412,9 @@ export class BotSession {
     this.latestRadar = null;
     this.latestInventory = null;
     this.latestNavigation = { mode: 'idle', targetLabel: null };
+    this.onlinePlayersMap.clear();
+    this.worldTaskActive = 'idle';
+    this.pendingDeathRecovery = false;
     this.resetInGameAuthRuntime();
     this.statusDetail = null;
     this.nextActionAtMs = null;
@@ -779,6 +823,11 @@ export class BotSession {
           this.startTelemetrySampler();
           this.scheduleAutoLeaveIfEnabled();
           this.startPostSpawnAuthCheck();
+          this.seedOnlinePlayersAfterJoin();
+          if (this.pendingDeathRecovery) {
+            this.pendingDeathRecovery = false;
+            this.executePostDeathRecovery();
+          }
 
           // Reset reconnect attempts after staying stable for 30s to allow backoff on rapid kicks
           this.clearStableConnectionTimer();
@@ -829,6 +878,15 @@ export class BotSession {
       onChatMessage: (rawMessage: string) => {
         this.handleIncomingChat(rawMessage);
       },
+      onPlayerJoined: (username: string) => {
+        this.handlePlayerJoinedEvent(username);
+      },
+      onPlayerLeft: (username: string) => {
+        this.handlePlayerLeftEvent(username);
+      },
+      onDeath: (record: DeathRecord) => {
+        this.handleBotDeathEvent(record);
+      },
       onDisconnected: (reason: string, isError: boolean) => {
         this.handleDisconnect(reason, isError);
       },
@@ -866,6 +924,13 @@ export class BotSession {
       radar: this.latestRadar,
       inventory: this.latestInventory,
       navigation: this.latestNavigation,
+      onlinePlayers: Array.from(this.onlinePlayersMap.values()),
+      lastDeath: this.lastDeath,
+      farmingActive: {
+        fishing: this.worldTaskActive === 'fish' || Boolean(this.config.farming?.autoFish?.enabled && this.status === 'online'),
+        grinding: Boolean(this.config.farming?.mobGrinder?.enabled && this.status === 'online'),
+        stashing: this.worldTaskActive === 'stash',
+      },
     });
   }
 
@@ -993,6 +1058,76 @@ export class BotSession {
         `Drifted beyond ${gearNav.maxDriftBlocks}m from Home Anchor; navigating back to (${anchor.x}, ${anchor.y}, ${anchor.z})...`
       );
       void this.adapter.gotoCoordinates(anchor.x, anchor.y, anchor.z, 'Home Anchor').catch(() => {});
+    }
+
+    // 4. Priority World Tasks (Auto-Chest Stash -> Mob Grinder -> Auto-Fish) on Java
+    const authHolding =
+      this.inGameAuthPhase === 'checking' ||
+      this.inGameAuthPhase === 'prompt_detected' ||
+      this.inGameAuthPhase === 'submitting';
+
+    if (!authHolding && this.config.edition === 'java' && this.worldTaskActive === 'idle') {
+      const stashCfg = this.config.stash ?? DEFAULT_STASH_CONFIG;
+      const farmingCfg = this.config.farming ?? DEFAULT_FARMING_CONFIG;
+
+      // 4A. Auto-Chest Stash when inventory fills up
+      if (
+        stashCfg.enabled &&
+        stashCfg.chestPos &&
+        now - this.lastStashAttemptMs >= 20000 &&
+        this.adapter.getFreeInventorySlots &&
+        this.adapter.getFreeInventorySlots() <= stashCfg.minFreeSlotsTrigger
+      ) {
+        this.lastStashAttemptMs = now;
+        void this.performStashAction('stash_now').catch((err) => {
+          this.appendLog(
+            'warn',
+            `Auto-Stash skipped: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+      } else if (
+        farmingCfg.mobGrinder.enabled &&
+        now - this.lastGrindAttackMs >= Math.max(350, farmingCfg.mobGrinder.attackIntervalMs) &&
+        this.adapter.performGrindAttack
+      ) {
+        // 4B. Mob Grinder Attack Aura
+        this.lastGrindAttackMs = now;
+        this.worldTaskActive = 'grind';
+        void this.adapter
+          .performGrindAttack(farmingCfg.mobGrinder)
+          .catch(() => {})
+          .finally(() => {
+            if (this.worldTaskActive === 'grind') {
+              this.worldTaskActive = 'idle';
+            }
+          });
+      } else if (
+        farmingCfg.autoFish.enabled &&
+        this.latestNavigation.mode === 'idle' &&
+        this.adapter.performFishCycle
+      ) {
+        // 4C. Auto-Fish Loop
+        const freeSlots = this.adapter.getFreeInventorySlots?.() ?? 99;
+        if (!(farmingCfg.autoFish.stopWhenInventoryFull && freeSlots === 0)) {
+          this.worldTaskActive = 'fish';
+          if (this.afkController.isRunning()) {
+            this.afkController.stop();
+          }
+          void this.adapter
+            .performFishCycle(farmingCfg.autoFish)
+            .then((caught) => {
+              if (caught && !this.deleted) {
+                this.appendLog('afk', 'Auto-Fish reeled in a catch.');
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (this.worldTaskActive === 'fish') {
+                this.worldTaskActive = 'idle';
+              }
+            });
+        }
+      }
     }
 
     this.emitTelemetryNow();
@@ -1197,6 +1332,8 @@ export class BotSession {
     this.latestRadar = null;
     this.latestInventory = null;
     this.latestNavigation = { mode: 'idle', targetLabel: null };
+    this.onlinePlayersMap.clear();
+    this.worldTaskActive = 'idle';
     this.resetInGameAuthRuntime();
     this.autoLeaveAtMs = null;
     this.lastDisconnectReason = reason;
@@ -1353,6 +1490,11 @@ export class BotSession {
     this.clearRejoinTimer();
     this.clearInGameAuthTimers();
     this.clearAutomationTimers();
+    this.clearMacroTimers();
+    if (this.seedPlayersTimer) {
+      clearTimeout(this.seedPlayersTimer);
+      this.seedPlayersTimer = null;
+    }
   }
 
   private onPostAuthReady(): void {
@@ -1367,6 +1509,11 @@ export class BotSession {
         this.scheduleNaturalPostAuthLook();
       }
       this.scheduleJoinCommands();
+      setTimeout(() => {
+        if (!this.deleted && this.status === 'online') {
+          this.evaluateScheduledCommandsTick(true);
+        }
+      }, 3000);
     }
     this.scheduleAutoChatLoop();
   }
@@ -1766,6 +1913,455 @@ export class BotSession {
       );
     } else if (resetSession) {
       this.lastUptimeFlushedAtMs = null;
+    }
+  }
+
+  private syncScheduledCommandWatcher(): void {
+    this.stopScheduledCommandWatcher();
+    const rules = this.config.scheduledCommands ?? [];
+    if (this.deleted || !rules.some((r) => r.enabled)) return;
+
+    this.evaluateScheduledCommandsTick(false);
+    this.scheduledCmdInterval = setInterval(() => {
+      this.evaluateScheduledCommandsTick(false);
+    }, 5000);
+  }
+
+  private stopScheduledCommandWatcher(): void {
+    if (this.scheduledCmdInterval) {
+      clearInterval(this.scheduledCmdInterval);
+      this.scheduledCmdInterval = null;
+    }
+  }
+
+  private evaluateScheduledCommandsTick(isJoinCatchUp: boolean): void {
+    if (this.deleted || this.manualStop || this.status !== 'online' || !this.adapter?.isSpawned()) {
+      return;
+    }
+    if (
+      this.inGameAuthPhase === 'checking' ||
+      this.inGameAuthPhase === 'prompt_detected' ||
+      this.inGameAuthPhase === 'submitting'
+    ) {
+      return;
+    }
+
+    const rules = this.config.scheduledCommands ?? [];
+    if (rules.length === 0) return;
+
+    const nowMs = Date.now();
+    let changed = false;
+    const nextRules = rules.map((rule) => {
+      const res = evaluateScheduledCommand(rule, nowMs, { isJoinCatchUp });
+      if (!res.shouldRun || !res.windowKey) {
+        return rule;
+      }
+      const cmd = rule.command.replace(/[\r\n]/g, '').trim();
+      if (!cmd) return rule;
+
+      try {
+        this.adapter?.sendChat(cmd);
+        const masked = /^\/(?:login|l|register|reg)\s+/i.test(cmd) ? maskAuthCommand(cmd) : cmd;
+        this.appendLog(
+          'system',
+          `Scheduled Command [${rule.label}] (${res.reason ?? rule.mode}): ${masked}`
+        );
+        changed = true;
+        return {
+          ...rule,
+          lastRunAt: new Date(nowMs).toISOString(),
+          lastWindowKey: res.windowKey,
+        };
+      } catch (err) {
+        this.appendLog(
+          'warn',
+          `Scheduled Command [${rule.label}] failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return rule;
+      }
+    });
+
+    if (changed) {
+      this.config = {
+        ...this.config,
+        scheduledCommands: nextRules,
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      this.hooks.onPersistConfig(this.config);
+      this.emitState();
+    }
+  }
+
+  public runScheduledCommandNow(ruleId: string): void {
+    const rules = this.config.scheduledCommands ?? [];
+    const target = rules.find((r) => r.id === ruleId);
+    if (!target) {
+      throw new Error('Scheduled command rule not found.');
+    }
+    if (!this.adapter || !this.adapter.isSpawned()) {
+      throw new Error('Bot must be online and spawned to test a scheduled command.');
+    }
+    const cmd = target.command.replace(/[\r\n]/g, '').trim();
+    this.adapter.sendChat(cmd);
+    const masked = /^\/(?:login|l|register|reg)\s+/i.test(cmd) ? maskAuthCommand(cmd) : cmd;
+    this.appendLog('system', `Manual Run [${target.label}]: ${masked}`);
+
+    const nowIso = new Date().toISOString();
+    this.config = {
+      ...this.config,
+      scheduledCommands: rules.map((r) => (r.id === ruleId ? { ...r, lastRunAt: nowIso } : r)),
+      updatedAt: nowIso,
+    };
+    this.hooks.onPersistConfig(this.config);
+    this.emitState();
+  }
+
+  public runMacro(macro: { name: string; steps: MacroStep[] }): void {
+    if (!this.adapter || !this.adapter.isSpawned()) {
+      throw new Error('Bot must be online and spawned to run a macro.');
+    }
+    const steps = (macro.steps ?? []).filter((s) => s.command.trim().length > 0);
+    if (steps.length === 0) return;
+
+    this.appendLog('system', `Running macro "${macro.name}" (${steps.length} step${steps.length > 1 ? 's' : ''})...`);
+    let cumulativeDelay = 0;
+
+    steps.forEach((step, idx) => {
+      const waitMs = cumulativeDelay;
+      cumulativeDelay += Math.max(250, step.delayAfterMs || 800);
+
+      const executeStep = () => {
+        if (this.deleted || this.manualStop || this.status !== 'online' || !this.adapter?.isSpawned()) {
+          return;
+        }
+        const safeLine = step.command.replace(/[\r\n]/g, '').trim();
+        if (!safeLine) return;
+        try {
+          this.adapter.sendChat(safeLine);
+          const masked = /^\/(?:login|l|register|reg)\s+/i.test(safeLine)
+            ? maskAuthCommand(safeLine)
+            : safeLine;
+          this.appendLog('system', `Macro "${macro.name}" [${idx + 1}/${steps.length}]: ${masked}`);
+        } catch (err) {
+          this.appendLog(
+            'warn',
+            `Macro step failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      };
+
+      if (waitMs === 0) {
+        executeStep();
+      } else {
+        const timer = setTimeout(executeStep, waitMs);
+        this.macroTimers.push(timer);
+      }
+    });
+  }
+
+  public runMacroById(macroId: string): void {
+    const macro = (this.config.macros ?? []).find((m) => m.id === macroId);
+    if (!macro) {
+      throw new Error('Macro not found.');
+    }
+    this.runMacro(macro);
+  }
+
+  private clearMacroTimers(): void {
+    for (const timer of this.macroTimers) {
+      clearTimeout(timer);
+    }
+    this.macroTimers = [];
+  }
+
+  private seedOnlinePlayersAfterJoin(): void {
+    if (this.seedPlayersTimer) clearTimeout(this.seedPlayersTimer);
+    this.seedPlayersTimer = setTimeout(() => {
+      this.seedPlayersTimer = null;
+      if (this.deleted || this.status !== 'online' || !this.adapter) return;
+      const nowIso = new Date().toISOString();
+      for (const name of this.adapter.getPlayerNames()) {
+        const key = name.toLowerCase();
+        if (!this.onlinePlayersMap.has(key)) {
+          this.onlinePlayersMap.set(key, { playerName: name, joinedAt: nowIso });
+        }
+      }
+      this.emitTelemetryNow();
+    }, 3000);
+  }
+
+  private handlePlayerJoinedEvent(username: string): void {
+    if (this.deleted || !username.trim()) return;
+    const clean = username.trim();
+    if (clean.toLowerCase() === this.config.username.toLowerCase()) return;
+
+    const activityCfg = this.config.playerActivity ?? DEFAULT_PLAYER_ACTIVITY_CONFIG;
+    const key = clean.toLowerCase();
+    const nowIso = new Date().toISOString();
+    this.onlinePlayersMap.set(key, { playerName: clean, joinedAt: nowIso });
+
+    if (!activityCfg.enabled) {
+      this.emitTelemetryNow();
+      return;
+    }
+
+    const watched = (activityCfg.watchedPlayers ?? []).some(
+      (p) => p.trim().toLowerCase() === key
+    );
+
+    const entry: PlayerActivityEvent = {
+      id: crypto.randomUUID(),
+      playerName: clean,
+      event: 'join',
+      timestamp: nowIso,
+      sessionDurationSec: null,
+      watched,
+    };
+
+    this.playerActivity = [entry, ...this.playerActivity].slice(0, 250);
+    void store.savePlayerActivity(this.config.id, this.playerActivity);
+
+    if (activityCfg.logJoinsInConsole || watched) {
+      this.appendLog(
+        watched ? 'warn' : 'info',
+        `${watched ? '[WATCHED] ' : ''}Player joined server: ${clean}`
+      );
+    }
+
+    if (watched && activityCfg.notifyDiscordOnWatch) {
+      notifyBotDiscord(this.config, {
+        kind: 'watched_player',
+        title: 'Watched Player Joined',
+        description: `**${clean}** joined the server.`,
+      });
+    }
+
+    this.emitState();
+  }
+
+  private handlePlayerLeftEvent(username: string): void {
+    if (this.deleted || !username.trim()) return;
+    const clean = username.trim();
+    if (clean.toLowerCase() === this.config.username.toLowerCase()) return;
+
+    const key = clean.toLowerCase();
+    const prev = this.onlinePlayersMap.get(key);
+    this.onlinePlayersMap.delete(key);
+
+    const activityCfg = this.config.playerActivity ?? DEFAULT_PLAYER_ACTIVITY_CONFIG;
+    if (!activityCfg.enabled) {
+      this.emitTelemetryNow();
+      return;
+    }
+
+    const watched = (activityCfg.watchedPlayers ?? []).some(
+      (p) => p.trim().toLowerCase() === key
+    );
+
+    const nowMs = Date.now();
+    const durationSec = prev ? Math.max(1, Math.round((nowMs - Date.parse(prev.joinedAt)) / 1000)) : null;
+
+    const entry: PlayerActivityEvent = {
+      id: crypto.randomUUID(),
+      playerName: clean,
+      event: 'leave',
+      timestamp: new Date(nowMs).toISOString(),
+      sessionDurationSec: durationSec,
+      watched,
+    };
+
+    this.playerActivity = [entry, ...this.playerActivity].slice(0, 250);
+    void store.savePlayerActivity(this.config.id, this.playerActivity);
+
+    if (activityCfg.logJoinsInConsole || watched) {
+      this.appendLog(
+        'info',
+        `${watched ? '[WATCHED] ' : ''}Player left server: ${clean}${durationSec ? ` (${durationSec}s)` : ''}`
+      );
+    }
+
+    this.emitState();
+  }
+
+  private handleBotDeathEvent(record: DeathRecord): void {
+    if (this.deleted) return;
+    const cfg = this.config.deathRecovery ?? DEFAULT_DEATH_RECOVERY_CONFIG;
+
+    if (cfg.autoRecordDeath !== false) {
+      this.lastDeath = record;
+      void store.saveLastDeath(this.config.id, record);
+    }
+
+    if (cfg.notifyDiscord) {
+      notifyBotDiscord(this.config, {
+        kind: 'death',
+        title: 'Bot Died In-Game',
+        description: `Coordinates: **(${record.x}, ${record.y}, ${record.z})** in \`${record.dimension}\`.`,
+      });
+    }
+
+    this.pendingDeathRecovery = true;
+    this.emitState();
+  }
+
+  private executePostDeathRecovery(): void {
+    const cfg = this.config.deathRecovery ?? DEFAULT_DEATH_RECOVERY_CONFIG;
+    const deathMacros = (this.config.macros ?? []).filter((m) => m.runOnDeath);
+    const delayMs = Math.max(500, cfg.deathDelayMs || 2500);
+
+    setTimeout(() => {
+      if (this.deleted || this.manualStop || this.status !== 'online' || !this.adapter?.isSpawned()) {
+        return;
+      }
+
+      for (const macro of deathMacros) {
+        try {
+          this.runMacro(macro);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (cfg.autoRunBackCommand) {
+        const cmd = cfg.backCommand.replace(/[\r\n]/g, '').trim() || '/back';
+        try {
+          this.adapter.sendChat(cmd);
+          this.appendLog('system', `Death Recovery executed command: ${cmd}`);
+        } catch {
+          // ignore
+        }
+      } else if (cfg.autoWalkBack && this.lastDeath && this.config.edition === 'java') {
+        void this.performDeathRecoveryAction('walk_back').catch(() => {});
+      }
+    }, delayMs);
+  }
+
+  public async performDeathRecoveryAction(
+    action: 'walk_back' | 'run_back_command' | 'clear'
+  ): Promise<void> {
+    if (action === 'clear') {
+      this.lastDeath = null;
+      await store.saveLastDeath(this.config.id, null);
+      this.emitState();
+      return;
+    }
+
+    if (!this.adapter || !this.adapter.isSpawned()) {
+      throw new Error('Bot must be online and spawned to perform death recovery.');
+    }
+
+    if (action === 'run_back_command') {
+      const cfg = this.config.deathRecovery ?? DEFAULT_DEATH_RECOVERY_CONFIG;
+      const cmd = cfg.backCommand.replace(/[\r\n]/g, '').trim() || '/back';
+      this.adapter.sendChat(cmd);
+      this.appendLog('system', `Death Recovery sent command: ${cmd}`);
+      return;
+    }
+
+    if (!this.lastDeath) {
+      throw new Error('No death location has been recorded yet.');
+    }
+    if (this.config.edition !== 'java' || !this.adapter.gotoCoordinates) {
+      throw new Error('Walk-back death recovery is supported on Java Edition bots only.');
+    }
+
+    const target = this.lastDeath;
+    this.worldTaskActive = 'death_recovery';
+    this.latestNavigation = {
+      mode: 'death_recovery',
+      targetLabel: `Death (${target.x}, ${target.y}, ${target.z})`,
+    };
+    this.appendLog(
+      'system',
+      `Death Recovery navigating back to (${target.x}, ${target.y}, ${target.z})...`
+    );
+    this.emitTelemetryNow();
+
+    try {
+      await this.adapter.gotoCoordinates(target.x, target.y, target.z, 'Death Location');
+      this.appendLog('system', 'Arrived at recorded death coordinates.');
+    } finally {
+      this.worldTaskActive = 'idle';
+      this.latestNavigation = this.adapter?.getNavigationState?.() ?? {
+        mode: 'idle',
+        targetLabel: null,
+      };
+      this.emitTelemetryNow();
+    }
+  }
+
+  public async performStashAction(
+    action: 'stash_now' | 'scan_nearest_chest'
+  ): Promise<void> {
+    if (!this.adapter || !this.adapter.isSpawned()) {
+      throw new Error('Bot must be online and spawned.');
+    }
+    if (this.config.edition !== 'java') {
+      throw new Error('Chest scanning and auto-stashing are supported on Java Edition bots only.');
+    }
+
+    if (action === 'scan_nearest_chest') {
+      const found = this.adapter.findNearestChest?.(16);
+      if (!found) {
+        throw new Error('No chest, trapped chest, or barrel found within 16 blocks.');
+      }
+      const nextStash = {
+        ...(this.config.stash ?? structuredClone(DEFAULT_STASH_CONFIG)),
+        chestPos: found,
+      };
+      this.config = {
+        ...this.config,
+        stash: nextStash,
+        updatedAt: new Date().toISOString(),
+      };
+      this.hooks.onPersistConfig(this.config);
+      this.appendLog(
+        'system',
+        `Saved Stash Chest coordinates at (${found.x}, ${found.y}, ${found.z}).`
+      );
+      this.emitState();
+      return;
+    }
+
+    const stashCfg = this.config.stash ?? DEFAULT_STASH_CONFIG;
+    if (!stashCfg.chestPos) {
+      throw new Error('Set a Stash Chest coordinate first (or click Scan Nearby Chest).');
+    }
+    if (!this.adapter.stashInventoryToChest) {
+      throw new Error('Chest stashing is unavailable on this engine.');
+    }
+
+    const wasAfkRunning = this.afkController.isRunning();
+    if (wasAfkRunning) this.afkController.stop();
+    this.worldTaskActive = 'stash';
+    this.latestNavigation = { mode: 'stashing', targetLabel: 'Stash Chest' };
+    this.emitTelemetryNow();
+
+    try {
+      const res = await this.adapter.stashInventoryToChest(
+        stashCfg.chestPos,
+        stashCfg.keepItems ?? DEFAULT_STASH_CONFIG.keepItems
+      );
+      this.appendLog(
+        'system',
+        `Chest Stash complete: deposited ${res.depositedCount} item(s), kept ${res.skippedCount} protected item(s).`
+      );
+
+      if (stashCfg.returnToAnchorAfter && this.config.gearNav?.homeAnchor && this.adapter.gotoCoordinates) {
+        const anchor = this.config.gearNav.homeAnchor;
+        await this.adapter.gotoCoordinates(anchor.x, anchor.y, anchor.z, 'Home Anchor');
+        this.appendLog('system', 'Returned to Home Anchor after stashing.');
+      }
+    } finally {
+      this.worldTaskActive = 'idle';
+      this.latestNavigation = this.adapter?.getNavigationState?.() ?? {
+        mode: 'idle',
+        targetLabel: null,
+      };
+      if (wasAfkRunning && this.config.afk.enabled && this.status === 'online') {
+        this.afkController.start();
+      }
+      this.emitTelemetryNow();
     }
   }
 

@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  Compass,
   Download,
   MessageSquare,
   Play,
   Radar,
   RotateCw,
   Send,
+  Skull,
   Square,
   Terminal,
   Trash2,
+  X,
+  Zap,
 } from 'lucide-react';
+import { api } from '../lib/api';
 import { useNowTicker } from '../hooks/useNowTicker';
 import {
   formatCountdown,
@@ -71,6 +76,8 @@ export function LiveConsoleView({
   const [levelFilter, setLevelFilter] = useState<'all' | LogLevel>('all');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [macroBusyId, setMacroBusyId] = useState<string | null>(null);
+  const [deathBusy, setDeathBusy] = useState<string | null>(null);
   const [showWorldPanel, setShowWorldPanel] = useState(true);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -163,6 +170,32 @@ export function LiveConsoleView({
     }
   };
 
+  const handleRunMacro = async (macroId: string) => {
+    setSendError(null);
+    setMacroBusyId(macroId);
+    try {
+      const res = await api.runMacro(config.id, macroId);
+      onBotUpdated(res.bot);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Failed to run macro.');
+    } finally {
+      setMacroBusyId(null);
+    }
+  };
+
+  const handleDeathAction = async (action: 'walk_back' | 'run_back_command' | 'clear') => {
+    setSendError(null);
+    setDeathBusy(action);
+    try {
+      const res = await api.deathRecoveryAction(config.id, action);
+      onBotUpdated(res.bot);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Death recovery failed.');
+    } finally {
+      setDeathBusy(null);
+    }
+  };
+
   const handleExportLogs = () => {
     const content = visibleLogs
       .map((entry) => `${entry.timestamp} [${entry.level.toUpperCase()}] ${entry.message}`)
@@ -180,6 +213,13 @@ export function LiveConsoleView({
   };
 
   const quickCommands = ['help', 'status', 'pos', 'players', 'afk status'];
+  const pinnedMacros = (config.macros ?? []).filter((m) => m.showInConsoleBar);
+  const lastDeath = runtime.lastDeath ?? null;
+  const activeFarmModes = [
+    runtime.farmingActive?.fishing ? 'Auto-Fish' : null,
+    runtime.farmingActive?.grinding ? 'Mob Grinder' : null,
+    runtime.farmingActive?.stashing ? 'Stashing' : null,
+  ].filter(Boolean);
 
   return (
     <div className="space-y-4">
@@ -212,6 +252,11 @@ export function LiveConsoleView({
 
           {runtime.status === 'online' && runtime.inGameAuthPhase === 'checking' && (
             <span className="text-xs text-amber-300">Anti-Login-Detect Hold</span>
+          )}
+          {activeFarmModes.length > 0 && (
+            <span className="text-xs font-mono text-sky-300">
+              · {activeFarmModes.join(' · ')}
+            </span>
           )}
         </div>
 
@@ -287,6 +332,54 @@ export function LiveConsoleView({
           prompt={runtime.inGameAuthPrompt}
           onUpdated={onBotUpdated}
         />
+      )}
+
+      {lastDeath && (
+        <div className="bg-rose-950/30 border border-rose-500/35 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs">
+            <Skull className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-rose-100">
+                Death Waypoint Recorded · ({lastDeath.x}, {lastDeath.y}, {lastDeath.z})
+              </div>
+              <div className="text-rose-200/80 font-mono tabular-nums mt-0.5">
+                {lastDeath.dimension} · {new Date(lastDeath.diedAt).toLocaleString()}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {config.edition === 'java' && (
+              <button
+                type="button"
+                disabled={runtime.status !== 'online' || deathBusy !== null}
+                onClick={() => void handleDeathAction('walk_back')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium rounded-lg bg-[#181D24] hover:bg-emerald-950/60 border border-[#242B35] text-emerald-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>{deathBusy === 'walk_back' ? 'Walking...' : 'Walk Back'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={runtime.status !== 'online' || deathBusy !== null}
+              onClick={() => void handleDeathAction('run_back_command')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-mono font-medium rounded-lg bg-[#181D24] hover:bg-[#1F2630] border border-[#242B35] text-slate-200 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              <span>Run {config.deathRecovery?.backCommand || '/back'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={deathBusy !== null}
+              onClick={() => void handleDeathAction('clear')}
+              title="Dismiss death waypoint"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#181D24] hover:bg-rose-950/60 border border-[#242B35] text-slate-300 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          </div>
+        </div>
       )}
 
       <div className={showWorldPanel ? 'grid grid-cols-1 xl:grid-cols-12 gap-4 items-start' : ''}>
@@ -420,6 +513,24 @@ export function LiveConsoleView({
               ))}
             </div>
           </div>
+
+          {pinnedMacros.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] font-medium text-slate-500 mr-1">Macros:</span>
+              {pinnedMacros.map((macro) => (
+                <button
+                  key={macro.id}
+                  type="button"
+                  disabled={runtime.status !== 'online' || macroBusyId !== null}
+                  onClick={() => void handleRunMacro(macro.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md bg-[#0B0E11] hover:bg-emerald-950/50 border border-[#242B35] hover:border-emerald-500/40 text-emerald-300 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>{macroBusyId === macro.id ? 'Running...' : macro.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="flex items-center gap-2">
             <input

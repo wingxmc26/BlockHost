@@ -169,6 +169,122 @@ export interface AlertConfig {
   onMsAuth: boolean;
   onPlayerNear: boolean;
   onMention: boolean;
+  onDeath?: boolean;
+  onWatchedPlayer?: boolean;
+}
+
+export type ScheduledCommandMode = 'daily' | 'interval' | 'once';
+export type ScheduledCommandOfflinePolicy = 'skip' | 'run_on_join_if_missed';
+
+export interface ScheduledCommandRule {
+  id: string;
+  enabled: boolean;
+  label: string;
+  command: string;
+  mode: ScheduledCommandMode;
+  dailyTime: string; // HH:MM
+  daysOfWeek: number[]; // 0..6
+  timezone: string;
+  intervalMinutes: number;
+  runAt: string | null; // ISO timestamp for 'once'
+  offlinePolicy: ScheduledCommandOfflinePolicy;
+  missedWindowMinutes: number;
+  lastRunAt: string | null;
+  lastWindowKey: string | null;
+}
+
+export interface AutoFishConfig {
+  enabled: boolean;
+  autoEquipRod: boolean;
+  reelTimeoutSec: number;
+  stopWhenInventoryFull: boolean;
+}
+
+export interface MobGrinderConfig {
+  enabled: boolean;
+  targetMode: 'hostile' | 'all_mobs' | 'whitelist';
+  targetWhitelist: string[];
+  radiusBlocks: number;
+  attackIntervalMs: number;
+  useSwordSlot: boolean;
+}
+
+export interface FarmingConfig {
+  autoFish: AutoFishConfig;
+  mobGrinder: MobGrinderConfig;
+}
+
+export interface StashConfig {
+  enabled: boolean;
+  chestPos: HomeAnchorPoint | null;
+  minFreeSlotsTrigger: number;
+  keepItems: string[];
+  returnToAnchorAfter: boolean;
+}
+
+export interface MacroStep {
+  command: string;
+  delayAfterMs: number;
+}
+
+export interface MacroRule {
+  id: string;
+  name: string;
+  steps: MacroStep[];
+  runOnDeath: boolean;
+  showInConsoleBar: boolean;
+}
+
+export interface DeathRecoveryConfig {
+  autoRecordDeath: boolean;
+  autoWalkBack: boolean;
+  autoRunBackCommand: boolean;
+  backCommand: string;
+  deathDelayMs: number;
+  notifyDiscord: boolean;
+}
+
+export interface DeathRecord {
+  x: number;
+  y: number;
+  z: number;
+  dimension: string;
+  diedAt: string;
+  cause: string;
+}
+
+export interface PlayerActivityConfig {
+  enabled: boolean;
+  watchedPlayers: string[];
+  notifyDiscordOnWatch: boolean;
+  logJoinsInConsole: boolean;
+}
+
+export interface PlayerActivityEvent {
+  id: string;
+  playerName: string;
+  event: 'join' | 'leave';
+  timestamp: string;
+  sessionDurationSec: number | null;
+  watched: boolean;
+}
+
+export interface OnlinePlayerEntry {
+  playerName: string;
+  joinedAt: string;
+}
+
+export interface FarmingRuntimeStatus {
+  fishing: boolean;
+  grinding: boolean;
+  stashing: boolean;
+}
+
+export interface FleetBroadcastResultItem {
+  botId: string;
+  botName: string;
+  status: 'queued' | 'dispatched' | 'skipped_offline' | 'error';
+  detail: string;
 }
 
 export interface RadarEntity {
@@ -216,7 +332,7 @@ export interface InventorySnapshot {
 }
 
 export interface NavigationState {
-  mode: 'idle' | 'goto' | 'follow' | 'returning_home';
+  mode: 'idle' | 'goto' | 'follow' | 'returning_home' | 'stashing' | 'death_recovery';
   targetLabel: string | null;
 }
 
@@ -252,6 +368,12 @@ export interface BotConfig {
   proximityGuard: ProximityGuardConfig;
   gearNav: GearNavConfig;
   alerts: AlertConfig;
+  scheduledCommands?: ScheduledCommandRule[];
+  farming?: FarmingConfig;
+  stash?: StashConfig;
+  macros?: MacroRule[];
+  deathRecovery?: DeathRecoveryConfig;
+  playerActivity?: PlayerActivityConfig;
   alwaysOn: boolean;
   notes: string;
   totalUptimeSeconds: number;
@@ -299,6 +421,10 @@ export interface BotRuntimeState {
   radar: RadarSnapshot | null;
   inventory: InventorySnapshot | null;
   navigation: NavigationState;
+  onlinePlayers?: OnlinePlayerEntry[];
+  playerActivity?: PlayerActivityEvent[];
+  lastDeath?: DeathRecord | null;
+  farmingActive?: FarmingRuntimeStatus;
 }
 
 export interface BotView {
@@ -337,6 +463,9 @@ export type WsServerMessage =
       radar: RadarSnapshot | null;
       inventory: InventorySnapshot | null;
       navigation: NavigationState;
+      onlinePlayers?: OnlinePlayerEntry[];
+      lastDeath?: DeathRecord | null;
+      farmingActive?: FarmingRuntimeStatus;
     }
   | { type: 'bot:deleted'; botId: string }
   | { type: 'bot:logs:init'; botId: string; logs: ConsoleLogEntry[] }
@@ -475,4 +604,63 @@ export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   onMsAuth: true,
   onPlayerNear: true,
   onMention: false,
+  onDeath: true,
+  onWatchedPlayer: true,
+};
+
+export const DEFAULT_FARMING_CONFIG: FarmingConfig = {
+  autoFish: {
+    enabled: false,
+    autoEquipRod: true,
+    reelTimeoutSec: 35,
+    stopWhenInventoryFull: true,
+  },
+  mobGrinder: {
+    enabled: false,
+    targetMode: 'hostile',
+    targetWhitelist: ['zombie', 'skeleton', 'creeper', 'spider', 'blaze', 'enderman'],
+    radiusBlocks: 4.5,
+    attackIntervalMs: 750,
+    useSwordSlot: true,
+  },
+};
+
+export const DEFAULT_STASH_CONFIG: StashConfig = {
+  enabled: false,
+  chestPos: null,
+  minFreeSlotsTrigger: 4,
+  keepItems: [
+    'fishing_rod',
+    'totem_of_undying',
+    'shield',
+    'cooked_beef',
+    'cooked_porkchop',
+    'golden_carrot',
+    'bread',
+    'golden_apple',
+    'diamond_sword',
+    'netherite_sword',
+    'iron_sword',
+    'diamond_pickaxe',
+    'netherite_pickaxe',
+    'elytra',
+    'firework_rocket',
+  ],
+  returnToAnchorAfter: true,
+};
+
+export const DEFAULT_DEATH_RECOVERY_CONFIG: DeathRecoveryConfig = {
+  autoRecordDeath: true,
+  autoWalkBack: false,
+  autoRunBackCommand: false,
+  backCommand: '/back',
+  deathDelayMs: 2500,
+  notifyDiscord: true,
+};
+
+export const DEFAULT_PLAYER_ACTIVITY_CONFIG: PlayerActivityConfig = {
+  enabled: true,
+  watchedPlayers: [],
+  notifyDiscordOnWatch: true,
+  logJoinsInConsole: false,
 };

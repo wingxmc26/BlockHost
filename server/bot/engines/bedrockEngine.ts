@@ -158,6 +158,15 @@ export class BedrockBotEngine implements BotEngineAdapter {
 
       client.on('death_info', () => {
         if (this.disposed) return;
+        const p = this.position ?? { x: 0, y: 64, z: 0 };
+        this.callbacks.onDeath?.({
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          dimension: 'bedrock',
+          diedAt: new Date().toISOString(),
+          cause: 'Died in-game',
+        });
         this.callbacks.onLog('warn', 'Bedrock bot died in-game.');
         if (this.config.safety?.autoRespawn ?? true) {
           setTimeout(() => {
@@ -201,11 +210,23 @@ export class BedrockBotEngine implements BotEngineAdapter {
           if (records?.records && Array.isArray(records.records)) {
             if (records.type === 'add') {
               for (const r of records.records) {
-                if (r.username) this.playerNames.add(r.username);
+                if (r.username) {
+                  const isNew = !this.playerNames.has(r.username);
+                  this.playerNames.add(r.username);
+                  if (isNew && this.spawned) {
+                    this.callbacks.onPlayerJoined?.(r.username);
+                  }
+                }
               }
             } else if (records.type === 'remove') {
               for (const r of records.records) {
-                if (r.username) this.playerNames.delete(r.username);
+                if (r.username) {
+                  const existed = this.playerNames.has(r.username);
+                  this.playerNames.delete(r.username);
+                  if (existed && this.spawned) {
+                    this.callbacks.onPlayerLeft?.(r.username);
+                  }
+                }
               }
             }
           }

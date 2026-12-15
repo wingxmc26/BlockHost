@@ -1,8 +1,11 @@
 import type {
+  AutoFishConfig,
   BotStatus,
+  DeathRecord,
   HomeAnchorPoint,
   InventorySnapshot,
   LogLevel,
+  MobGrinderConfig,
   MsAuthPrompt,
   NavigationState,
   RadarSnapshot,
@@ -23,6 +26,9 @@ export interface EngineCallbacks {
   }) => void;
   onServerPromptText?: (text: string) => void;
   onChatMessage?: (rawMessage: string) => void;
+  onPlayerJoined?: (username: string) => void;
+  onPlayerLeft?: (username: string) => void;
+  onDeath?: (record: DeathRecord) => void;
   onDisconnected: (reason: string, isError: boolean) => void;
 }
 
@@ -54,6 +60,14 @@ export interface BotEngineAdapter {
   dropJunkItems?: (junkNames: string[]) => Promise<number>;
   dropSlot?: (slot: number) => Promise<string | null>;
   isInsideAnchorRadius?: (anchor: HomeAnchorPoint, maxDriftBlocks: number) => boolean;
+  getFreeInventorySlots?: () => number;
+  performFishCycle?: (options: AutoFishConfig) => Promise<boolean>;
+  performGrindAttack?: (options: MobGrinderConfig) => Promise<string | null>;
+  findNearestChest?: (maxDistance?: number) => HomeAnchorPoint | null;
+  stashInventoryToChest?: (
+    chestPos: HomeAnchorPoint,
+    keepItems: string[]
+  ) => Promise<{ depositedCount: number; skippedCount: number }>;
 }
 
 export function formatEngineError(err: unknown): string {

@@ -4,10 +4,13 @@ import mineflayer, { type Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { store } from '../../storage/store.ts';
 import type {
+  AutoFishConfig,
   BotConfig,
+  DeathRecord,
   HomeAnchorPoint,
   InventorySlotItem,
   InventorySnapshot,
+  MobGrinderConfig,
   NavigationState,
   RadarEntity,
   RadarSnapshot,
@@ -285,8 +288,35 @@ export class JavaBotEngine implements BotEngineAdapter {
 
       bot.on('death', () => {
         if (this.disposed) return;
+        const pos = this.getCurrentPosition() ?? { x: 0, y: 64, z: 0 };
+        const record: DeathRecord = {
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          dimension: String(bot.game?.dimension ?? 'overworld'),
+          diedAt: new Date().toISOString(),
+          cause: 'Died in-game',
+        };
         this.navigationState = { mode: 'idle', targetLabel: null };
-        this.callbacks.onLog('warn', 'Bot died in-game; awaiting respawn.');
+        this.callbacks.onLog(
+          'warn',
+          `Bot died at (${record.x}, ${record.y}, ${record.z}) in ${record.dimension}; awaiting respawn.`
+        );
+        this.callbacks.onDeath?.(record);
+      });
+
+      bot.on('playerJoined', (player) => {
+        if (this.disposed || !this.spawned) return;
+        if (player?.username) {
+          this.callbacks.onPlayerJoined?.(player.username);
+        }
+      });
+
+      bot.on('playerLeft', (player) => {
+        if (this.disposed || !this.spawned) return;
+        if (player?.username) {
+          this.callbacks.onPlayerLeft?.(player.username);
+        }
       });
 
       bot.on('messagestr', (message, position) => {
@@ -730,6 +760,180 @@ export class JavaBotEngine implements BotEngineAdapter {
       this.bot?.pathfinder?.setGoal(null);
     } catch {
       // ignore
+    }
+  }
+
+  public getFreeInventorySlots(): number {
+    if (!this.bot || !this.spawned || !this.bot.inventory) return 0;
+    let empty = 0;
+    for (let i = 9; i <= 44; i++) {
+      if (!this.bot.inventory.slots[i]) empty += 1;
+    }
+    return empty;
+  }
+
+  public async performFishCycle(options: AutoFishConfig): Promise<boolean> {
+    if (!this.bot || !this.spawned) return false;
+    const held = this.bot.heldItem;
+    if (!held || held.name.toLowerCase() !== 'fishing_rod') {
+      if (!options.autoEquipRod) return false;
+      const rod = this.bot.inventory.items().find((i) => i.name.toLowerCase() === 'fishing_rod');
+      if (!rod) return false;
+      await this.bot.equip(rod, 'hand');
+    }
+
+    const timeoutMs = Math.max(10, options.reelTimeoutSec || 35) * 1000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.bot.fish(),
+        new Promise<void>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('fish_timeout')), timeoutMs);
+        }),
+      ]);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'fish_timeout') {
+        try {
+          this.bot.activateItem();
+        } catch {
+          // ignore reel reset failure
+        }
+      }
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  public async performGrindAttack(options: MobGrinderConfig): Promise<string | null> {
+    if (!this.bot || !this.spawned || !this.bot.entity?.position) return null;
+    const me = this.bot.entity.position;
+    const radius = Math.max(2, Math.min(10, options.radiusBlocks || 4.5));
+    const whitelistSet = new Set(
+      (options.targetWhitelist ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean)
+    );
+
+    const candidates = Object.values(this.bot.entities).filter((entity) => {
+      if (!entity || entity === this.bot?.entity) return false;
+      if (entity.type === 'player' || entity.type === 'object' || entity.type === 'orb') return false;
+      if (!entity.position) return false;
+      const dist = entity.position.distanceTo(me);
+      if (dist > radius) return false;
+
+      const rawName = (entity.name ?? '').toLowerCase();
+      if (!rawName || rawName === 'armor_stand' || rawName === 'item' || rawName === 'experience_orb') {
+        return false;
+      }
+
+      if (options.targetMode === 'hostile') {
+        return HOSTILE_MOB_NAMES.has(rawName);
+      }
+      if (options.targetMode === 'whitelist') {
+        return whitelistSet.has(rawName);
+      }
+      return entity.type === 'mob' || HOSTILE_MOB_NAMES.has(rawName);
+    });
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
+    const target = candidates[0];
+
+    if (options.useSwordSlot) {
+      const held = this.bot.heldItem;
+      if (!held || !held.name.toLowerCase().endsWith('_sword')) {
+        const swords = this.bot.inventory
+          .items()
+          .filter((item) => item.name.toLowerCase().endsWith('_sword'));
+        if (swords.length > 0) {
+          swords.sort((a, b) => getArmorTierRank(b.name) - getArmorTierRank(a.name));
+          await this.bot.equip(swords[0], 'hand');
+        }
+      }
+    }
+
+    await this.bot.lookAt(target.position.offset(0, (target.height || 1.6) * 0.6, 0), true);
+    this.bot.attack(target);
+    return target.name || 'mob';
+  }
+
+  public findNearestChest(maxDistance = 16): HomeAnchorPoint | null {
+    if (!this.bot || !this.spawned) return null;
+    const block = this.bot.findBlock({
+      matching: (b) =>
+        b?.name === 'chest' || b?.name === 'trapped_chest' || b?.name === 'barrel',
+      maxDistance,
+    });
+    if (!block) return null;
+    return {
+      x: block.position.x,
+      y: block.position.y,
+      z: block.position.z,
+    };
+  }
+
+  public async stashInventoryToChest(
+    chestPos: HomeAnchorPoint,
+    keepItems: string[]
+  ): Promise<{ depositedCount: number; skippedCount: number }> {
+    if (!this.bot || !this.spawned || !this.bot.pathfinder) {
+      throw new Error('Java pathfinder is not ready for chest stashing.');
+    }
+
+    this.navigationState = {
+      mode: 'stashing',
+      targetLabel: `Chest (${Math.round(chestPos.x)}, ${Math.round(chestPos.y)}, ${Math.round(chestPos.z)})`,
+    };
+
+    try {
+      await this.bot.pathfinder.goto(new goals.GoalNear(chestPos.x, chestPos.y, chestPos.z, 2));
+      const chestBlock =
+        this.bot.findBlock({
+          matching: (b) =>
+            (b?.name === 'chest' || b?.name === 'trapped_chest' || b?.name === 'barrel') &&
+            Math.hypot(
+              b.position.x - chestPos.x,
+              b.position.y - chestPos.y,
+              b.position.z - chestPos.z
+            ) <= 2.5,
+          maxDistance: 6,
+        }) ?? null;
+
+      if (!chestBlock) {
+        throw new Error(
+          `No chest/barrel found at (${chestPos.x}, ${chestPos.y}, ${chestPos.z}).`
+        );
+      }
+
+      const container = await this.bot.openContainer(chestBlock);
+      const keepSet = new Set(keepItems.map((i) => i.trim().toLowerCase()).filter(Boolean));
+      let depositedCount = 0;
+      let skippedCount = 0;
+
+      try {
+        const bagItems = this.bot.inventory.items();
+        for (const item of bagItems) {
+          const lower = item.name.toLowerCase();
+          if (keepSet.has(lower)) {
+            skippedCount += item.count;
+            continue;
+          }
+          try {
+            await container.deposit(item.type, item.metadata, item.count);
+            depositedCount += item.count;
+          } catch {
+            // Chest might be full or slot rejected
+            break;
+          }
+        }
+      } finally {
+        container.close();
+      }
+
+      return { depositedCount, skippedCount };
+    } finally {
+      this.navigationState = { mode: 'idle', targetLabel: null };
     }
   }
 

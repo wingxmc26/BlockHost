@@ -172,3 +172,126 @@ export function evaluateSchedule(
 
   return { shouldStart: false, shouldStop: true, windowKey: null };
 }
+
+export interface ScheduledCommandEvaluation {
+  shouldRun: boolean;
+  windowKey: string | null;
+  reason?: string;
+}
+
+export function evaluateScheduledCommand(
+  rule: import('../../src/shared/types.ts').ScheduledCommandRule,
+  nowMs: number = Date.now(),
+  options?: { isJoinCatchUp?: boolean }
+): ScheduledCommandEvaluation {
+  if (!rule.enabled || !rule.command.trim()) {
+    return { shouldRun: false, windowKey: null };
+  }
+
+  const catchUpWindowMs = Math.max(5, rule.missedWindowMinutes || 60) * 60 * 1000;
+
+  if (rule.mode === 'once') {
+    const runMs = rule.runAt ? Date.parse(rule.runAt) : Number.NaN;
+    if (Number.isNaN(runMs)) {
+      return { shouldRun: false, windowKey: null };
+    }
+    const key = `once:${rule.runAt}`;
+    if (rule.lastWindowKey === key) {
+      return { shouldRun: false, windowKey: null };
+    }
+    const maxGraceMs =
+      options?.isJoinCatchUp && rule.offlinePolicy === 'run_on_join_if_missed'
+        ? catchUpWindowMs
+        : 5 * 60 * 1000;
+
+    if (nowMs >= runMs && nowMs <= runMs + maxGraceMs) {
+      return {
+        shouldRun: true,
+        windowKey: key,
+        reason: options?.isJoinCatchUp ? 'missed one-time window catch-up' : 'one-time schedule',
+      };
+    }
+    return { shouldRun: false, windowKey: null };
+  }
+
+  if (rule.mode === 'interval') {
+    const intervalMs = Math.max(1, rule.intervalMinutes || 60) * 60 * 1000;
+    const lastMs = rule.lastRunAt ? Date.parse(rule.lastRunAt) : Number.NaN;
+    if (Number.isNaN(lastMs)) {
+      return {
+        shouldRun: true,
+        windowKey: `interval:${nowMs}`,
+        reason: `every ${rule.intervalMinutes}m`,
+      };
+    }
+    if (nowMs - lastMs >= intervalMs) {
+      return {
+        shouldRun: true,
+        windowKey: `interval:${nowMs}`,
+        reason: `every ${rule.intervalMinutes}m`,
+      };
+    }
+    return { shouldRun: false, windowKey: null };
+  }
+
+  // Daily mode
+  let tz = rule.timezone || 'UTC';
+  let current: ReturnType<typeof getZonedClock>;
+  let yesterday: ReturnType<typeof getZonedClock>;
+  try {
+    current = getZonedClock(new Date(nowMs), tz);
+    yesterday = getZonedClock(new Date(nowMs - 24 * 60 * 60 * 1000), tz);
+  } catch {
+    tz = 'UTC';
+    current = getZonedClock(new Date(nowMs), tz);
+    yesterday = getZonedClock(new Date(nowMs - 24 * 60 * 60 * 1000), tz);
+  }
+
+  const targetMin = parseHhMm(rule.dailyTime);
+  const catchUpMin = Math.max(2, Math.floor(catchUpWindowMs / 60000));
+  const allowedToday = rule.daysOfWeek.includes(current.weekday);
+
+  if (allowedToday) {
+    const key = `daily:${current.dateKey}:${rule.dailyTime}`;
+    if (rule.lastWindowKey !== key) {
+      const windowLimit =
+        options?.isJoinCatchUp && rule.offlinePolicy === 'run_on_join_if_missed'
+          ? catchUpMin
+          : 2;
+      if (current.minutesOfDay >= targetMin && current.minutesOfDay < targetMin + windowLimit) {
+        return {
+          shouldRun: true,
+          windowKey: key,
+          reason:
+            options?.isJoinCatchUp && current.minutesOfDay >= targetMin + 2
+              ? 'missed daily window catch-up'
+              : `daily ${rule.dailyTime}`,
+        };
+      }
+    }
+  }
+
+  // Handle overnight catch-up if scheduled late yesterday night and bot joined early today
+  if (
+    options?.isJoinCatchUp &&
+    rule.offlinePolicy === 'run_on_join_if_missed' &&
+    rule.daysOfWeek.includes(yesterday.weekday)
+  ) {
+    const yKey = `daily:${yesterday.dateKey}:${rule.dailyTime}`;
+    const minutesSinceYesterdayTarget = 1440 - targetMin + current.minutesOfDay;
+    if (
+      rule.lastWindowKey !== yKey &&
+      minutesSinceYesterdayTarget >= 0 &&
+      minutesSinceYesterdayTarget <= catchUpMin
+    ) {
+      return {
+        shouldRun: true,
+        windowKey: yKey,
+        reason: 'missed daily window catch-up',
+      };
+    }
+  }
+
+  return { shouldRun: false, windowKey: null };
+}
+

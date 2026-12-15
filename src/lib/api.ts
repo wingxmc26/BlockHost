@@ -3,7 +3,9 @@ import type {
   BotEdition,
   BotView,
   ConsoleLogEntry,
+  FleetBroadcastResultItem,
   InGameAuthCommandFormat,
+  MacroStep,
   ServerPingResult,
   UserPreferences,
 } from '../shared/types';
@@ -65,6 +67,12 @@ class ApiClient {
     proximityGuard?: BotConfig['proximityGuard'];
     gearNav?: BotConfig['gearNav'];
     alerts?: BotConfig['alerts'];
+    scheduledCommands?: BotConfig['scheduledCommands'];
+    farming?: BotConfig['farming'];
+    stash?: BotConfig['stash'];
+    macros?: BotConfig['macros'];
+    deathRecovery?: BotConfig['deathRecovery'];
+    playerActivity?: BotConfig['playerActivity'];
     alwaysOn?: boolean;
     reconnect?: BotConfig['reconnect'];
   }): Promise<{ bot: BotView }> {
@@ -99,6 +107,12 @@ class ApiClient {
         | 'proximityGuard'
         | 'gearNav'
         | 'alerts'
+        | 'scheduledCommands'
+        | 'farming'
+        | 'stash'
+        | 'macros'
+        | 'deathRecovery'
+        | 'playerActivity'
         | 'alwaysOn'
       >
     >
@@ -244,6 +258,54 @@ class ApiClient {
     payload: { action: 'equip_best' | 'drop_junk' } | { action: 'drop_slot'; slot: number }
   ): Promise<{ bot: BotView }> {
     return this.request(`/api/bots/${encodeURIComponent(botId)}/inventory`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public runScheduledCommandNow(botId: string, ruleId: string): Promise<{ bot: BotView }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/scheduled-commands/${encodeURIComponent(ruleId)}/run`,
+      { method: 'POST' }
+    );
+  }
+
+  public runMacro(botId: string, macroId: string): Promise<{ bot: BotView }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/macros/${encodeURIComponent(macroId)}/run`,
+      { method: 'POST' }
+    );
+  }
+
+  public stashAction(
+    botId: string,
+    action: 'stash_now' | 'scan_nearest_chest'
+  ): Promise<{ bot: BotView }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/stash`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  }
+
+  public deathRecoveryAction(
+    botId: string,
+    action: 'walk_back' | 'run_back_command' | 'clear'
+  ): Promise<{ bot: BotView }> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/death-recovery`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  }
+
+  public broadcastFleet(payload: {
+    botIds: string[];
+    mode: 'command' | 'macro';
+    command?: string;
+    macroName?: string;
+    steps?: MacroStep[];
+    staggerMs: number;
+  }): Promise<{ results: FleetBroadcastResultItem[] }> {
+    return this.request('/api/bots/fleet/broadcast', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

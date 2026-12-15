@@ -6,11 +6,14 @@ import {
   botCommandSchema,
   chatMessageSchema,
   createBotSchema,
+  deathRecoveryActionSchema,
   discordWebhookMutationSchema,
+  fleetBroadcastSchema,
   inGameAuthActionSchema,
   inventoryActionSchema,
   navigationActionSchema,
   serverPingSchema,
+  stashActionSchema,
   updateBotSchema,
 } from '../middleware/security.ts';
 
@@ -48,6 +51,22 @@ botRouter.post('/bulk/start', botActionRateLimiter, (_req, res) => {
 botRouter.post('/bulk/stop', botActionRateLimiter, (_req, res) => {
   const bots = botManager.stopAllBots();
   res.json({ bots });
+});
+
+botRouter.post('/fleet/broadcast', botActionRateLimiter, (req, res) => {
+  const parsed = fleetBroadcastSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res
+      .status(400)
+      .json({ error: parsed.error.issues[0]?.message || 'Invalid fleet broadcast payload.' });
+    return;
+  }
+  try {
+    const results = botManager.broadcastFleet(parsed.data);
+    res.json({ results });
+  } catch (err) {
+    handleBotError(res, err);
+  }
 });
 
 botRouter.post('/', botActionRateLimiter, async (req, res) => {
@@ -197,6 +216,57 @@ botRouter.post('/:id/inventory', botActionRateLimiter, async (req, res) => {
   }
   try {
     const bot = await botManager.inventoryAction(String(req.params.id), parsed.data);
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/scheduled-commands/:ruleId/run', botActionRateLimiter, (req, res) => {
+  try {
+    const bot = botManager.runScheduledCommandNow(
+      String(req.params.id),
+      String(req.params.ruleId)
+    );
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/macros/:macroId/run', botActionRateLimiter, (req, res) => {
+  try {
+    const bot = botManager.runMacro(String(req.params.id), String(req.params.macroId));
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/stash', botActionRateLimiter, async (req, res) => {
+  const parsed = stashActionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid stash action.' });
+    return;
+  }
+  try {
+    const bot = await botManager.stashAction(String(req.params.id), parsed.data.action);
+    res.json({ bot });
+  } catch (err) {
+    handleBotError(res, err);
+  }
+});
+
+botRouter.post('/:id/death-recovery', botActionRateLimiter, async (req, res) => {
+  const parsed = deathRecoveryActionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res
+      .status(400)
+      .json({ error: parsed.error.issues[0]?.message || 'Invalid death recovery action.' });
+    return;
+  }
+  try {
+    const bot = await botManager.deathRecoveryAction(String(req.params.id), parsed.data.action);
     res.json({ bot });
   } catch (err) {
     handleBotError(res, err);

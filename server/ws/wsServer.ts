@@ -63,6 +63,9 @@ export class RealtimeWsServer {
         radar: import('../../src/shared/types.ts').RadarSnapshot | null;
         inventory: import('../../src/shared/types.ts').InventorySnapshot | null;
         navigation: import('../../src/shared/types.ts').NavigationState;
+        onlinePlayers?: import('../../src/shared/types.ts').OnlinePlayerEntry[];
+        lastDeath?: import('../../src/shared/types.ts').DeathRecord | null;
+        farmingActive?: import('../../src/shared/types.ts').FarmingRuntimeStatus;
       }) => {
         for (const client of this.clients) {
           this.send(client.ws, { type: 'bot:telemetry', ...payload });

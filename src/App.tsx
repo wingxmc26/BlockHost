@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   Menu,
   Plus,
+  Radio,
   Server,
   Settings,
   Sliders,
@@ -16,16 +17,18 @@ import { BotFormModal } from './components/BotFormModal';
 import { BotManagerView } from './components/BotManagerView';
 import { BotSettingsView } from './components/BotSettingsView';
 import { DashboardView } from './components/DashboardView';
+import { FleetControlView } from './components/FleetControlView';
 import { LiveConsoleView } from './components/LiveConsoleView';
 import { PlatformSettingsView } from './components/PlatformSettingsView';
 import { CraftRelayMark } from './components/VoxelIcons';
 import type { BotConfig, BotStatus, BotView, UserPreferences } from './shared/types';
 
-type NavTab = 'dashboard' | 'manager' | 'console' | 'bot-settings' | 'preferences';
+type NavTab = 'dashboard' | 'manager' | 'fleet' | 'console' | 'bot-settings' | 'preferences';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'manager', label: 'Bot Manager', icon: Server },
+  { id: 'fleet', label: 'Fleet Control', icon: Radio },
   { id: 'console', label: 'Live Console', icon: Terminal },
   { id: 'bot-settings', label: 'Bot Settings', icon: Sliders },
   { id: 'preferences', label: 'Preferences', icon: Settings },
@@ -377,6 +380,10 @@ export default function App() {
                   onOpenSettings={navigateToSettings}
                   onBotUpdated={upsertBotState}
                 />
+              )}
+
+              {activeTab === 'fleet' && (
+                <FleetControlView bots={bots} onOpenConsole={navigateToConsole} />
               )}
 
               {activeTab === 'console' && (
